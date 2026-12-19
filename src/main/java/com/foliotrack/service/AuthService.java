@@ -75,6 +75,13 @@ public class AuthService {
         return toResponse(user);
     }
 
+    // Revokes every token this user holds, on every device: their token_version no longer matches the database.
+    // See TokenStateAuthenticationConverter for the check, and the README for the trade-off against a denylist.
+    @Transactional
+    public void logout(long userId) {
+        userRepository.incrementTokenVersion(userId);
+    }
+
     public enum AdminBootstrapResult { CREATED, ALREADY_EXISTS, EMAIL_TAKEN_BY_USER }
 
     // Called once at startup by AdminBootstrap. Idempotent: an existing account is never changed, so a restart
@@ -94,9 +101,10 @@ public class AuthService {
         return AdminBootstrapResult.CREATED;
     }
 
-    // Emails are case-insensitive in practice, so they are stored and looked up lower-cased.
+    // Emails are case-insensitive in practice, so they are stored and looked up trimmed and lower-cased (V5's CHECK
+    // makes the database insist on the same form). Public so the login rate limiter keys on the same value.
     // Locale.ROOT: in a Turkish locale "I".toLowerCase() is a dotless i, which would break the comparison.
-    private static String normalizeEmail(String email) {
+    public static String normalizeEmail(String email) {
         return email.trim().toLowerCase(Locale.ROOT);
     }
 

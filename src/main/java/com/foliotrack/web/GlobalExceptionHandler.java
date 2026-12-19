@@ -9,6 +9,7 @@ import com.foliotrack.exception.InvalidPasswordException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
 import com.foliotrack.exception.QueryRejectedException;
+import com.foliotrack.exception.RateLimitExceededException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -62,6 +63,17 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidPasswordException.class)
     public ResponseEntity<Object> handleInvalidPassword(InvalidPasswordException ex, WebRequest request) {
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
+    }
+
+    // 429 plus Retry-After (whole seconds, rounded up, so retrying at that moment succeeds). The body says only
+    // "too many attempts", never which budget ran out, so it can't be used to learn whether an email exists.
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<Object> handleRateLimited(RateLimitExceededException ex, WebRequest request) {
+        long seconds = Math.max(1, (ex.getRetryAfter().toMillis() + 999) / 1000);
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds))
+                .body(apiError(HttpStatus.TOO_MANY_REQUESTS,
+                        "Too many attempts. Try again in " + seconds + " seconds.", request, List.of()));
     }
 
     // The request was valid, but the SQL generated for it was refused or failed, so it can't be answered.

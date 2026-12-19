@@ -1,13 +1,18 @@
 package com.foliotrack.web;
 
+import com.foliotrack.domain.Role;
 import com.foliotrack.dto.AuthResponse;
 import com.foliotrack.dto.InstrumentResponse;
 import com.foliotrack.dto.LoginRequest;
 import com.foliotrack.dto.PortfolioResponse;
+import com.foliotrack.repository.UserRepository;
+import com.foliotrack.repository.UserTokenState;
+import com.foliotrack.security.AuthRateLimiter;
 import com.foliotrack.service.AuthService;
 import com.foliotrack.service.InstrumentService;
 import com.foliotrack.service.PortfolioService;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,6 +28,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import javax.crypto.spec.SecretKeySpec;
@@ -32,9 +38,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 import static com.foliotrack.web.ApiErrorMatchers.apiErrorWithoutFieldErrors;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
@@ -50,6 +58,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // End-to-end checks of the security filter chain with REAL signed tokens in the Authorization header,
 // verified by the app's real JwtDecoder. Services are mocks: only who gets in is under test here.
+// UserRepository is a mock too (from @WebLayerTest): it plays the users table that every token is checked against.
 @WebLayerTest({PortfolioController.class, InstrumentController.class, AuthController.class})
 class SecurityConfigTest {
 
@@ -72,6 +81,20 @@ class SecurityConfigTest {
 
     @MockitoBean
     private AuthService authService;
+
+    @MockitoBean
+    private AuthRateLimiter rateLimiter;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    // The accounts the tokens below refer to, as stored in the database: id, role, token_version
+    @BeforeEach
+    void givenAccounts() {
+        givenAccount(1L, Role.USER, 0);
+        givenAccount(42L, Role.USER, 0);
+        givenAccount(9L, Role.ADMIN, 0);
+    }
 
     // ---------- 401: no valid token ----------
 
@@ -148,8 +171,8 @@ class SecurityConfigTest {
     // We always set exp, but the decoder must not accept a token that never expires even if one were minted
     @Test
     void tokenWithoutExpiryIs401() throws Exception {
-        String noExpiry = encode(jwtEncoder, JwtClaimsSet.builder().issuer("foliotrack").subject("1")
-                .claim("role", "USER").build());
+        String noExpiry = encode(jwtEncoder, JwtClaimsSet.builder().issuer("foliotrack").audience(List.of(AUDIENCE))
+                .subject("1").claim("role", "USER").claim("token_version", 0).build());
 
         mockMvc.perform(withToken(get(PORTFOLIO_URL), noExpiry))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
@@ -166,6 +189,139 @@ class SecurityConfigTest {
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PRICE_URL));
 
         verifyNoInteractions(instrumentService);
+    }
+
+    @Test
+    void tokenForAnotherAudienceIs401() throws Exception {
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token(claims -> claims.audience(List.of("another-api")))))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+
+        verifyNoInteractions(portfolioService);
+    }
+
+    @Test
+    void tokenWithoutAudienceIs401() throws Exception {
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token(claims -> claims.claims(c -> c.remove("aud")))))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+    }
+
+    // ---------- revocation (token_version) ----------
+
+    // Logout increments users.token_version. The same, still unexpired, token then no longer matches.
+    @Test
+    void tokenIsRejectedAfterLogout() throws Exception {
+        when(portfolioService.getPortfolio(42L)).thenReturn(emptyPortfolio(42L));
+        String token = token(claims -> claims.subject("42"));
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token)).andExpect(status().isOk());
+
+        givenAccount(42L, Role.USER, 1);
+
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL))
+                .andExpect(jsonPath("$.message").value("Invalid or expired access token"));
+    }
+
+    @Test
+    void tokenWithoutVersionIs401() throws Exception {
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token(claims -> claims.claims(c -> c.remove("token_version")))))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+    }
+
+    @Test
+    void tokenForADeletedAccountIs401() throws Exception {
+        when(userRepository.findTokenStateById(42L)).thenReturn(Optional.empty());
+
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token(claims -> claims.subject("42"))))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+
+        verifyNoInteractions(portfolioService);
+    }
+
+    // We only ever put a numeric user id in "sub"; anything else is refused, never looked up
+    @Test
+    void tokenWithANonNumericSubjectIs401() throws Exception {
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), token(claims -> claims.subject("admin"))))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+
+        verifyNoInteractions(portfolioService);
+    }
+
+    @Test
+    void logoutNeedsAValidToken() throws Exception {
+        mockMvc.perform(withToken(post("/api/auth/logout"), "not-a-jwt"))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, "/api/auth/logout"));
+
+        verifyNoInteractions(authService);
+    }
+
+    @Test
+    void logoutWithAValidTokenLogsThatUserOut() throws Exception {
+        mockMvc.perform(withToken(post("/api/auth/logout"), token(claims -> claims.subject("42"))))
+                .andExpect(status().isNoContent());
+
+        verify(authService).logout(42L);
+    }
+
+    // ---------- role escalation ----------
+
+    // A correctly signed token whose role claim says ADMIN for an account the database says is USER. Only a
+    // leaked signing key or a since-demoted admin could produce one. The role is read from the database and the
+    // mismatch rejects the token outright, so it can't even act as a USER.
+    @Test
+    void roleClaimThatDisagreesWithTheDatabaseIs401() throws Exception {
+        String forgedAdmin = token(claims -> claims.subject("1").claim("role", "ADMIN"));
+
+        mockMvc.perform(withToken(put(PRICE_URL), forgedAdmin).contentType(MediaType.APPLICATION_JSON).content(PRICE_BODY))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PRICE_URL));
+        mockMvc.perform(withToken(get(PORTFOLIO_URL), forgedAdmin))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PORTFOLIO_URL));
+
+        verifyNoInteractions(instrumentService, portfolioService);
+    }
+
+    // An admin demoted in the database loses admin rights immediately, not when the token expires
+    @Test
+    void demotedAdminsOldTokenIs401() throws Exception {
+        String adminToken = token(claims -> claims.subject("9").claim("role", "ADMIN"));
+        givenAccount(9L, Role.USER, 0);
+
+        mockMvc.perform(withToken(put(PRICE_URL), adminToken).contentType(MediaType.APPLICATION_JSON).content(PRICE_BODY))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, PRICE_URL));
+
+        verifyNoInteractions(instrumentService);
+    }
+
+    // ---------- no session, no cookies (why CSRF protection can be off) ----------
+
+    @Test
+    void noSessionCookieIsIssuedOnLogin() throws Exception {
+        when(authService.login(any(LoginRequest.class))).thenReturn(authResponse());
+
+        assertNoSession(mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\": \"dana@example.com\", \"password\": \"correct-horse\"}"))
+                .andExpect(status().isOk())
+                .andReturn());
+    }
+
+    @Test
+    void noSessionCookieIsIssuedOnAnAuthenticatedCall() throws Exception {
+        when(portfolioService.getPortfolio(1L)).thenReturn(emptyPortfolio(1L));
+
+        assertNoSession(mockMvc.perform(withToken(get(PORTFOLIO_URL), userToken()))
+                .andExpect(status().isOk())
+                .andReturn());
+    }
+
+    // Spring Security would normally save the request in a session before a 401, to replay it after login
+    @Test
+    void noSessionCookieIsIssuedOn401Or403() throws Exception {
+        assertNoSession(mockMvc.perform(get(PORTFOLIO_URL))
+                .andExpect(status().isUnauthorized())
+                .andReturn());
+        assertNoSession(mockMvc.perform(withToken(put(PRICE_URL), userToken())
+                        .contentType(MediaType.APPLICATION_JSON).content(PRICE_BODY))
+                .andExpect(status().isForbidden())
+                .andReturn());
     }
 
     // ---------- valid tokens and roles ----------
@@ -243,9 +399,21 @@ class SecurityConfigTest {
 
     // ---------- helpers ----------
 
+    private static final String AUDIENCE = "foliotrack-api";
+
+    private void givenAccount(long id, Role role, int tokenVersion) {
+        when(userRepository.findTokenStateById(id)).thenReturn(Optional.of(new UserTokenState(tokenVersion, role)));
+    }
+
+    private static void assertNoSession(MvcResult result) {
+        assertThat(result.getResponse().getHeaders(HttpHeaders.SET_COOKIE)).isEmpty();
+        assertThat(result.getRequest().getSession(false)).isNull();
+    }
+
     private static JwtClaimsSet.Builder validClaims(String subject, String role) {
         Instant now = Instant.now();
-        return JwtClaimsSet.builder().issuer("foliotrack").subject(subject).claim("role", role)
+        return JwtClaimsSet.builder().issuer("foliotrack").audience(List.of(AUDIENCE)).subject(subject)
+                .claim("role", role).claim("token_version", 0)
                 .issuedAt(now).expiresAt(now.plus(Duration.ofMinutes(30)));
     }
 
@@ -280,6 +448,6 @@ class SecurityConfigTest {
 
     private static AuthResponse authResponse() {
         return new AuthResponse("signed.jwt.token", "Bearer", Instant.now().plus(Duration.ofMinutes(30)),
-                new AuthResponse.UserInfo(7L, "Dana Lee", "dana@example.com", com.foliotrack.domain.Role.USER));
+                new AuthResponse.UserInfo(7L, "Dana Lee", "dana@example.com", Role.USER));
     }
 }

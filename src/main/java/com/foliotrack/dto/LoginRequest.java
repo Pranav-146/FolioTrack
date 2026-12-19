@@ -9,4 +9,9 @@ import jakarta.validation.constraints.Size;
 public record LoginRequest(
         @NotBlank @Size(max = 255) String email,
         @NotBlank @Size(max = 72) String password) {
+
+    // Same trimming as RegisterRequest, so the value checked and rate-limited is the one that was registered
+    public LoginRequest {
+        email = email == null ? null : email.strip();
+    }
 }

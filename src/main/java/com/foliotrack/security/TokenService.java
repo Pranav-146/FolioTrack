@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 
 // Issues the access token after a successful login or registration. Verifying tokens is not done here:
 // Spring Security's resource-server filter does that on every request with the JwtDecoder from SecurityConfig.
@@ -18,6 +19,8 @@ public class TokenService {
 
     // Read by SecurityConfig's authorities converter: "ADMIN" becomes the authority ROLE_ADMIN
     public static final String ROLE_CLAIM = "role";
+    // Compared with users.token_version on every request (TokenStateAuthenticationConverter)
+    public static final String TOKEN_VERSION_CLAIM = "token_version";
 
     public record IssuedToken(String value, Instant expiresAt) {
     }
@@ -33,17 +36,19 @@ public class TokenService {
         this.clock = clock;
     }
 
-    // Only the user id and role go in. A JWT is signed, not encrypted, so anyone holding it can read the payload;
-    // name and email stay out of it. The role is a snapshot: a role change takes effect when the token expires.
+    // Only the user id, role and token version go in. A JWT is signed, not encrypted, so anyone holding it can read
+    // the payload; name and email stay out of it. aud names this API as the token's intended recipient.
     public IssuedToken issue(User user) {
         Instant now = clock.instant();
         Instant expiresAt = now.plus(properties.ttl());
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(properties.issuer())
+                .audience(List.of(properties.audience()))
                 .subject(user.getId().toString())
                 .issuedAt(now)
                 .expiresAt(expiresAt)
                 .claim(ROLE_CLAIM, user.getRole().name())
+                .claim(TOKEN_VERSION_CLAIM, user.getTokenVersion())
                 .build();
         // The header must name the algorithm explicitly: NimbusJwtEncoder defaults to RS256, which needs an RSA key
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();

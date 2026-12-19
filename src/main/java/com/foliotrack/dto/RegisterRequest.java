@@ -11,4 +11,10 @@ public record RegisterRequest(
         @NotBlank @Size(max = 100) String name,
         @NotBlank @Email @Size(max = 255) String email,
         @NotBlank @Size(min = 8, max = 72) String password) {
+
+    // Runs before Bean Validation, so " dana@example.com " (pasted with spaces) is validated, and stored, as
+    // "dana@example.com". Lower-casing is the service's job (AuthService.normalizeEmail).
+    public RegisterRequest {
+        email = email == null ? null : email.strip();
+    }
 }

@@ -31,7 +31,8 @@ class TokenServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-19T10:00:00Z");
     private static final JwtProperties PROPERTIES =
-            new JwtProperties("test-secret-that-is-at-least-32-bytes-long", Duration.ofMinutes(30), "foliotrack");
+            new JwtProperties("test-secret-that-is-at-least-32-bytes-long", Duration.ofMinutes(30), "foliotrack",
+                    "foliotrack-api");
 
     private final TokenService tokenService = new TokenService(
             new NimbusJwtEncoder(new ImmutableSecret<>(PROPERTIES.secretKey())),
@@ -39,13 +40,17 @@ class TokenServiceTest {
             Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
-    void tokenCarriesUserIdRoleIssuerAndThirtyMinuteExpiry() {
-        IssuedToken token = tokenService.issue(user(42L, Role.ADMIN));
+    void tokenCarriesUserIdRoleIssuerAudienceVersionAndThirtyMinuteExpiry() {
+        User admin = user(42L, Role.ADMIN);
+        ReflectionTestUtils.setField(admin, "tokenVersion", 3);
+        IssuedToken token = tokenService.issue(admin);
 
         Jwt jwt = decoderAt(NOW).decode(token.value());
         assertThat(jwt.getSubject()).isEqualTo("42");
         assertThat(jwt.getClaimAsString("role")).isEqualTo("ADMIN");
         assertThat(jwt.getClaimAsString("iss")).isEqualTo("foliotrack");
+        assertThat(jwt.getAudience()).containsExactly("foliotrack-api");
+        assertThat(((Number) jwt.getClaim("token_version")).intValue()).isEqualTo(3);
         assertThat(jwt.getIssuedAt()).isEqualTo(NOW);
         assertThat(jwt.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofMinutes(30)));
         assertThat(token.expiresAt()).isEqualTo(jwt.getExpiresAt());
@@ -53,30 +58,29 @@ class TokenServiceTest {
     }
 
     // The token is signed but NOT encrypted: anyone holding it can read the payload, so it must hold no
-    // personal data or secrets, only the user id and role
+    // personal data or secrets, only the user id, role and token version
     @Test
     void tokenContainsNoPersonalData() {
         Jwt jwt = decoderAt(NOW).decode(tokenService.issue(user(42L, Role.USER)).value());
 
-        assertThat(jwt.getClaims()).containsOnlyKeys("sub", "role", "iss", "iat", "exp");
+        assertThat(jwt.getClaims()).containsOnlyKeys("sub", "role", "token_version", "iss", "aud", "iat", "exp");
     }
 
     @Test
     void tokenSignedWithAnotherKeyIsRejected() {
         JwtProperties other = new JwtProperties("a-completely-different-32-byte-secret!!", Duration.ofMinutes(30),
-                "foliotrack");
+                "foliotrack", "foliotrack-api");
         String forged = new TokenService(new NimbusJwtEncoder(new ImmutableSecret<>(other.secretKey())), other,
                 Clock.fixed(NOW, ZoneOffset.UTC)).issue(user(42L, Role.ADMIN)).value();
 
         assertThatThrownBy(() -> decoderAt(NOW).decode(forged)).isInstanceOf(JwtException.class);
     }
 
+    // Refused when the properties are bound, i.e. at startup (see JwtPropertiesTest), not on first use
     @Test
     void secretShorterThan32BytesIsRefused() {
-        JwtProperties weak = new JwtProperties("too-short", Duration.ofMinutes(30), "foliotrack");
-
-        assertThatThrownBy(weak::secretKey)
-                .isInstanceOf(IllegalStateException.class)
+        assertThatThrownBy(() -> new JwtProperties("too-short", Duration.ofMinutes(30), "foliotrack", "foliotrack-api"))
+                .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("at least 32 bytes")
                 .hasMessageNotContaining("too-short");
     }

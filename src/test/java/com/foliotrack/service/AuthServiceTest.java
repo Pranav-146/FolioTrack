@@ -105,6 +105,22 @@ class AuthServiceTest {
         verifyNoInteractions(tokenService);
     }
 
+    // The same address typed with different case and surrounding spaces is ONE account: both normalize to a@x.com
+    @Test
+    void emailsDifferingOnlyInCaseAndSpacesConflict() {
+        when(userRepository.existsByNormalizedEmail("a@x.com")).thenReturn(false, true);
+        givenSaveAssignsId(7L);
+        givenTokenIssued();
+
+        authService.register(new RegisterRequest("First", "A@x.com", PASSWORD));
+
+        assertThatThrownBy(() -> authService.register(new RegisterRequest("Second", " a@x.com ", PASSWORD)))
+                .isInstanceOf(EmailAlreadyRegisteredException.class);
+        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(saved.capture());
+        assertThat(saved.getValue().getEmail()).isEqualTo("a@x.com");
+    }
+
     // 20 four-byte emoji pass @Size(max = 72) (it counts characters) but are 80 bytes, past BCrypt's limit
     @Test
     void registerRejectsPasswordLongerThan72Bytes() {
@@ -183,6 +199,17 @@ class AuthServiceTest {
                 .isInstanceOf(InvalidCredentialsException.class)
                 .hasMessage("Invalid email or password");
 
+        verifyNoInteractions(tokenService);
+    }
+
+    // ---------- logout ----------
+
+    // One atomic UPDATE (token_version = token_version + 1), so every token issued before it stops matching
+    @Test
+    void logoutIncrementsTheTokenVersion() {
+        authService.logout(7L);
+
+        verify(userRepository).incrementTokenVersion(7L);
         verifyNoInteractions(tokenService);
     }
 

@@ -1,9 +1,11 @@
 package com.foliotrack.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.foliotrack.repository.UserRepository;
 import com.foliotrack.security.ApiErrorSecurityHandler;
+import com.foliotrack.security.AuthRateLimitProperties;
 import com.foliotrack.security.JwtProperties;
-import com.foliotrack.security.TokenService;
+import com.foliotrack.security.TokenStateAuthenticationConverter;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import jakarta.servlet.DispatcherType;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -25,14 +27,14 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 // Who may call what. Spring Security runs as a chain of servlet filters in front of every controller:
 // the bearer-token filter validates the JWT and stores the authenticated user (the "principal"), then the
@@ -42,17 +44,26 @@ import java.util.Objects;
 // access policy, and denials happen in the filter chain where ApiErrorSecurityHandler formats them, instead of
 // as exceptions inside controllers (which GlobalExceptionHandler's catch-all would turn into 500s).
 @Configuration
-@EnableConfigurationProperties(JwtProperties.class)
+@EnableConfigurationProperties({JwtProperties.class, AuthRateLimitProperties.class})
 public class SecurityConfig {
 
+    private static final String LOGOUT_PATH = "/api/auth/logout";
     private static final String AUTH_PATHS = "/api/auth/**";
+    // The endpoints a caller uses to GET a token, so they must never require (or even look at) one
+    private static final Set<String> TOKEN_ISSUING_PATHS = Set.of("/api/auth/login", "/api/auth/register");
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
+                                                   UserRepository userRepository) throws Exception {
         ApiErrorSecurityHandler errors = new ApiErrorSecurityHandler(objectMapper);
         http
-                // CSRF protection matters when the browser sends credentials automatically (cookies). Here the token is
-                // only ever sent in the Authorization header, which a malicious page can't make the browser attach.
+                // CSRF is disabled ONLY because this API is stateless and bearer-token-only. A CSRF attack works by
+                // getting the victim's browser to send a request that carries credentials the browser attaches on its
+                // own, i.e. cookies or HTTP auth. This API issues no cookies and keeps no session (STATELESS below,
+                // and SecurityConfigTest asserts no Set-Cookie is ever sent); the only credential is the token in the
+                // Authorization header, which the client's JavaScript adds and another site's page cannot.
+                // If authentication ever moves to a cookie (e.g. an HttpOnly token cookie), CSRF protection must be
+                // turned back on.
                 .csrf(AbstractHttpConfigurer::disable)
                 // Uses the CorsConfigurationSource bean from CorsConfig. Placed before authentication, so a preflight
                 // (which never carries the token) gets its CORS answer instead of a 401.
@@ -61,8 +72,11 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
+                // Spring's session-based logout filter isn't used; POST /api/auth/logout is our own endpoint
                 .logout(AbstractHttpConfigurer::disable)
                 .authorizeHttpRequests(auth -> auth
+                        // First match wins, so logout is carved out of the public auth paths: it needs a valid token
+                        .requestMatchers(HttpMethod.POST, LOGOUT_PATH).authenticated()
                         .requestMatchers(AUTH_PATHS).permitAll()
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
@@ -73,7 +87,7 @@ public class SecurityConfig {
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .bearerTokenResolver(bearerTokenResolver())
-                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(new TokenStateAuthenticationConverter(userRepository)))
                         // Bad or expired token
                         .authenticationEntryPoint(errors)
                         .accessDeniedHandler(errors))
@@ -86,28 +100,20 @@ public class SecurityConfig {
     }
 
     // The bearer filter authenticates any request that carries a token, even on a permitAll URL, so a client
-    // holding an expired token would get a 401 from the login endpoint itself. Auth endpoints ignore the header.
+    // holding an expired token would get a 401 from the login endpoint itself. Login and register ignore the header.
+    // (Logout is not in the set: it needs the token, to know whose tokens to revoke.)
     private static BearerTokenResolver bearerTokenResolver() {
         DefaultBearerTokenResolver defaultResolver = new DefaultBearerTokenResolver();
-        return request -> request.getRequestURI().startsWith("/api/auth/") ? null : defaultResolver.resolve(request);
-    }
-
-    // The token's "role" claim ("USER"/"ADMIN") becomes the authority ROLE_USER/ROLE_ADMIN, which hasRole() checks.
-    // The principal's name is the "sub" claim, i.e. the user id.
-    private static JwtAuthenticationConverter jwtAuthenticationConverter() {
-        JwtGrantedAuthoritiesConverter roles = new JwtGrantedAuthoritiesConverter();
-        roles.setAuthoritiesClaimName(TokenService.ROLE_CLAIM);
-        roles.setAuthorityPrefix("ROLE_");
-        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
-        converter.setJwtGrantedAuthoritiesConverter(roles);
-        return converter;
+        return request -> TOKEN_ISSUING_PATHS.contains(request.getRequestURI()) ? null : defaultResolver.resolve(request);
     }
 
     // Verifies every incoming token. Pinning HS256 means a token claiming another algorithm, including
     // "alg": "none", is rejected rather than trusted. On top of the signature it checks:
     //  - exp/nbf against the clock, allowing 60 s of skew (Spring's default);
     //  - iss equals our issuer;
+    //  - aud contains our audience: a token minted for some other API with the same key isn't accepted here;
     //  - exp is present at all: the timestamp check alone accepts a token with no expiry.
+    // Then TokenStateAuthenticationConverter checks the token against the database (logout, role).
     @Bean
     public JwtDecoder jwtDecoder(JwtProperties properties) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(properties.secretKey())
@@ -115,6 +121,8 @@ public class SecurityConfig {
                 .build();
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 JwtValidators.createDefaultWithIssuer(properties.issuer()),
+                new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
+                        aud -> aud != null && aud.contains(properties.audience())),
                 new JwtClaimValidator<>(JwtClaimNames.EXP, Objects::nonNull)));
         return decoder;
     }

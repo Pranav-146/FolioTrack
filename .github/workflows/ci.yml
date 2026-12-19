@@ -72,7 +72,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Throwaway passwords for a throwaway database. LLM_API_KEY stays empty: the app starts fine
+      # Throwaway passwords for a throwaway database, including the placeholder JWT_SECRET and the ADMIN
+      # credentials that the Postman environment logs in with. LLM_API_KEY stays empty: the app starts fine
       # without it and the collection doesn't call /ask.
       - name: Create .env from the example
         run: cp .env.example .env
@@ -80,9 +81,10 @@ jobs:
       - name: Start app and database
         run: docker compose up -d --build
 
-      # depends_on only waits for the DB; poll the API until Spring Boot has finished starting
+      # depends_on only waits for the DB; poll the public health endpoint until Spring Boot has finished starting
+      # (every /api endpoint except /api/auth now needs a token)
       - name: Wait for the API
-        run: curl -sf -o /dev/null --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/api/instruments
+        run: curl -sf -o /dev/null --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/actuator/health
 
       # Supply-chain hygiene (Sonar githubactions:S6505): an exact pinned version, installed with
       # --ignore-scripts so no package's preinstall/postinstall hooks run on the runner, and then the

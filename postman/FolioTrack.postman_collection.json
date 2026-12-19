@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "FolioTrack API",
-    "description": "End-to-end tests for every FolioTrack endpoint. Run the folders in order (they share state through collection variables). Uses the seeded data: pick a user with no KO holding (default userId=2). Each run adds two REJECTED orders, which is expected: rejections are kept for audit.",
+    "description": "End-to-end tests for every FolioTrack endpoint. Run the folders in order (they share state through collection variables). The Auth folder registers a brand-new user each run, so tests never depend on seeded data, and logs in as the ADMIN bootstrapped from ADMIN_EMAIL/ADMIN_PASSWORD (set adminEmail/adminPassword in the environment to match your .env). Each run adds one user and two REJECTED orders, which is expected: rejections are kept for audit.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "event": [
@@ -28,11 +28,564 @@
       }
     }
   ],
-  "variable": [],
+  "variable": [
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "userId",
+      "value": ""
+    },
+    {
+      "key": "userEmail",
+      "value": ""
+    },
+    {
+      "key": "userEmailUpper",
+      "value": ""
+    },
+    {
+      "key": "userPassword",
+      "value": ""
+    }
+  ],
   "item": [
     {
+      "name": "Auth",
+      "description": "Register a fresh USER (100000.00 cash, no holdings) and log in as it, then log in as the bootstrapped ADMIN. Every later request sends {{token}} via the collection's Bearer auth; price updates override it with {{adminToken}}.",
+      "item": [
+        {
+          "name": "Register new user (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Newman Tester\",\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// A new email every run, so the collection never depends on leftover state",
+                  "pm.collectionVariables.set(\"userEmail\", `newman-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`);",
+                  "pm.collectionVariables.set(\"userPassword\", \"correct-horse-battery\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Returns a Bearer token and the new USER\", function () {",
+                  "    pm.expect(body).to.have.all.keys(\"accessToken\", \"tokenType\", \"expiresAt\", \"user\");",
+                  "    pm.expect(body.tokenType).to.eql(\"Bearer\");",
+                  "    pm.expect(body.accessToken.split(\".\")).to.have.length(3);",
+                  "    pm.expect(body.user.role).to.eql(\"USER\");",
+                  "    pm.expect(body.user.email).to.eql(pm.collectionVariables.get(\"userEmail\"));",
+                  "    pm.expect(body.user).to.not.have.any.keys(\"password\", \"passwordHash\");",
+                  "});",
+                  "pm.test(\"Token expires in about 30 minutes\", function () {",
+                  "    const minutes = (new Date(body.expiresAt) - Date.now()) / 60000;",
+                  "    pm.expect(minutes).to.be.within(28, 31);",
+                  "});",
+                  "pm.collectionVariables.set(\"token\", body.accessToken);",
+                  "pm.collectionVariables.set(\"userId\", body.user.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register - same email in another case (409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Newman Tester\",\n  \"email\": \"{{userEmailUpper}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"userEmailUpper\", pm.collectionVariables.get(\"userEmail\").toUpperCase());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Says the email is taken\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"An account with this email already exists\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register - invalid fields (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"\",\n  \"email\": \"not-an-email\",\n  \"password\": \"short\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Reports name, email and password\", () =>",
+                  "    pm.expect(pm.response.json().fieldErrors.map(e => e.field)).to.have.members([\"name\", \"email\", \"password\"]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Logs in as the registered user\", () => pm.expect(body.user.id).to.eql(Number(pm.collectionVariables.get(\"userId\"))));",
+                  "pm.collectionVariables.set(\"token\", body.accessToken);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - wrong password (401)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"not-the-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Same generic message whatever the cause\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"Invalid email or password\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - unknown email (401, same message)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"nobody-{{$randomUUID}}@example.com\",\n  \"password\": \"not-the-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Same generic message whatever the cause\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"Invalid email or password\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login - seeded demo user has no password (401)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"alice@example.com\",\n  \"password\": \"any-password-at-all\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Same generic message whatever the cause\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"Invalid email or password\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "No token on a protected endpoint (401)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Sends a Bearer challenge\", () => pm.expect(pm.response.headers.get(\"WWW-Authenticate\")).to.match(/^Bearer/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tampered token (401)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}tampered",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Token is rejected\", () => pm.expect(pm.response.json().message).to.eql(\"Invalid or expired access token\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Old user-id URL is gone (404)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/1/portfolio",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "users",
+                "1",
+                "portfolio"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404: no endpoint takes a user id from the client any more\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin login (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Role is ADMIN\", () => pm.expect(body.user.role).to.eql(\"ADMIN\"));",
+                  "pm.collectionVariables.set(\"adminToken\", body.accessToken);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Instruments",
-      "description": "GET /api/instruments and PUT /api/instruments/{symbol}/price",
+      "description": "GET /api/instruments (any logged-in user) and PUT /api/instruments/{symbol}/price (ADMIN only)",
       "item": [
         {
           "name": "List instruments",
@@ -78,6 +631,37 @@
           ]
         },
         {
+          "name": "List instruments - no token (401)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/instruments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "instruments"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Update price",
           "request": {
             "method": "PUT",
@@ -107,6 +691,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -121,6 +715,52 @@
                   "    pm.expect(body.symbol).to.eql(\"KO\");",
                   "    pm.expect(body.currentPrice).to.eql(71.25);",
                   "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update price - USER token (403)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/instruments/KO/price",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "instruments",
+                "KO",
+                "price"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 99.99\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Explains the missing permission\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"You do not have permission to perform this action\"));"
                 ]
               }
             }
@@ -156,6 +796,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -201,6 +851,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -250,6 +910,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -295,6 +965,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -340,6 +1020,16 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "event": [
@@ -360,7 +1050,7 @@
     },
     {
       "name": "Portfolio",
-      "description": "GET /api/users/{id}/portfolio",
+      "description": "GET /api/me/portfolio",
       "item": [
         {
           "name": "Get portfolio",
@@ -368,14 +1058,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/portfolio",
+              "raw": "{{baseUrl}}/api/me/portfolio",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "portfolio"
               ]
             }
@@ -391,7 +1080,7 @@
                   "pm.test(\"Has cash, holdings and totals\", function () {",
                   "    pm.expect(p).to.have.all.keys(\"userId\", \"name\", \"cashBalance\", \"holdings\", \"totalMarketValue\",",
                   "        \"totalCostBasis\", \"totalUnrealizedPnl\", \"totalValue\");",
-                  "    pm.expect(p.userId).to.eql(Number(pm.environment.get(\"userId\")));",
+                  "    pm.expect(p.userId).to.eql(Number(pm.collectionVariables.get(\"userId\")));",
                   "    pm.expect(p.holdings).to.be.an(\"array\");",
                   "});",
                   "// Work in cents so floating-point JSON numbers compare exactly",
@@ -401,39 +1090,11 @@
                   "pm.test(\"Each holding's P&L = market value - cost basis\", function () {",
                   "    p.holdings.forEach(h => pm.expect(cents(h.unrealizedPnl)).to.eql(cents(h.marketValue) - cents(h.costBasis)));",
                   "});",
+                  "pm.test(\"A new account starts with 100000.00 cash and no holdings\", function () {",
+                  "    pm.expect(p.cashBalance).to.eql(100000);",
+                  "    pm.expect(p.holdings).to.be.empty;",
+                  "});",
                   "pm.collectionVariables.set(\"cashBefore\", p.cashBalance);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get portfolio - unknown user (404)",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/{{unknownUserId}}/portfolio",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "users",
-                "{{unknownUserId}}",
-                "portfolio"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
-                  "pm.test(\"Names the missing user\", () =>",
-                  "    pm.expect(pm.response.json().message).to.eql(\"User not found: \" + pm.environment.get(\"unknownUserId\")));"
                 ]
               }
             }
@@ -443,7 +1104,7 @@
     },
     {
       "name": "Orders",
-      "description": "POST and GET /api/users/{id}/orders. BUY then SELL the same share so a run leaves cash and holdings unchanged.",
+      "description": "POST and GET /api/me/orders. BUY then SELL the same share so a run leaves cash and holdings unchanged.",
       "item": [
         {
           "name": "Place BUY order (FILLED)",
@@ -456,14 +1117,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -505,14 +1165,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/portfolio",
+              "raw": "{{baseUrl}}/api/me/portfolio",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "portfolio"
               ]
             }
@@ -546,14 +1205,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -597,14 +1255,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -647,14 +1304,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -696,14 +1352,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -742,14 +1397,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -788,14 +1442,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -833,14 +1486,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders",
+              "raw": "{{baseUrl}}/api/me/orders",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ]
             },
@@ -868,64 +1520,18 @@
           ]
         },
         {
-          "name": "Place order - unknown user (404)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/{{unknownUserId}}/orders",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "users",
-                "{{unknownUserId}}",
-                "orders"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"symbol\": \"AAPL\",\n  \"side\": \"BUY\",\n  \"quantity\": 1\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
-                  "pm.test(\"Names the missing user\", () => pm.expect(pm.response.json().message).to.match(/^User not found/));"
-                ]
-              }
-            }
-          ]
-        },
-        {
           "name": "Get order history",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders?page=0&size=5",
+              "raw": "{{baseUrl}}/api/me/orders?page=0&size=5",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ],
               "query": [
@@ -976,14 +1582,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/orders?size=101",
+              "raw": "{{baseUrl}}/api/me/orders?size=101",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "orders"
               ],
               "query": [
@@ -1006,42 +1611,12 @@
               }
             }
           ]
-        },
-        {
-          "name": "Get order history - unknown user (404)",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/{{unknownUserId}}/orders",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "users",
-                "{{unknownUserId}}",
-                "orders"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
-                ]
-              }
-            }
-          ]
         }
       ]
     },
     {
       "name": "Transactions",
-      "description": "GET /api/users/{id}/transactions",
+      "description": "GET /api/me/transactions",
       "item": [
         {
           "name": "Get transaction history",
@@ -1049,14 +1624,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/transactions?page=0&size=5",
+              "raw": "{{baseUrl}}/api/me/transactions?page=0&size=5",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "transactions"
               ],
               "query": [
@@ -1100,14 +1674,13 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/transactions?page=-1",
+              "raw": "{{baseUrl}}/api/me/transactions?page=-1",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "transactions"
               ],
               "query": [
@@ -1132,49 +1705,18 @@
           ]
         },
         {
-          "name": "Get transaction history - unknown user (404)",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/users/{{unknownUserId}}/transactions",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "users",
-                "{{unknownUserId}}",
-                "transactions"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));"
-                ]
-              }
-            }
-          ]
-        },
-        {
           "name": "Portfolio cash is back where it started",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/users/{{userId}}/portfolio",
+              "raw": "{{baseUrl}}/api/me/portfolio",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "api",
-                "users",
-                "{{userId}}",
+                "me",
                 "portfolio"
               ]
             }
@@ -1195,5 +1737,15 @@
         }
       ]
     }
-  ]
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  }
 }

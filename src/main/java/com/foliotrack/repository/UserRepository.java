@@ -17,4 +17,12 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT u FROM User u WHERE u.id = :id")
     Optional<User> findByIdForUpdate(Long id);
+
+    // Written out instead of derived (findByEmailIgnoreCase), because the derived query compares upper(email),
+    // which can't use V4's unique index on lower(email). Callers pass the email already lower-cased.
+    @Query("SELECT u FROM User u WHERE lower(u.email) = :email")
+    Optional<User> findByNormalizedEmail(String email);
+
+    @Query("SELECT count(u) > 0 FROM User u WHERE lower(u.email) = :email")
+    boolean existsByNormalizedEmail(String email);
 }

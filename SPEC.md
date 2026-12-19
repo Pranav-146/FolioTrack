@@ -108,7 +108,7 @@ The "no features beyond this spec" rule still applies, now to this spec plus thi
 
 ### Locked decisions
 - **Authentication:** stateless JWT, HS256, 30-minute lifetime, sent in the `Authorization: Bearer` header,
-  no refresh tokens. Issued and validated with `spring-boot-starter-oauth2-resource-server`
+  no refresh tokens (logout revokes through `token_version`; see the U1 amendment). Issued and validated with `spring-boot-starter-oauth2-resource-server`
   (Nimbus), not a hand-rolled filter or jjwt. The signing secret comes from the `JWT_SECRET` env var.
 - **Identity:** user-scoped endpoints move from `/api/users/{id}/...` to `/api/me/...`. The user id comes
   only from the authenticated token, never from the client (no user id in paths, params or bodies).
@@ -137,4 +137,28 @@ Each phase is delivered on its own branch with the same phase summary as above.
   the price update needs ADMIN; everything else needs a logged-in user. 401 and 403 return the standard
   ApiError JSON. CORS allows the `Authorization` and `Idempotency-Key` headers and `PUT`. Swagger has a
   bearer scheme. The Postman collection, frontend API client and user stories are updated.
+- **Phase U1 amendment (approved before U1 was finished).** Tokens also carry and must match an audience
+  (`aud`); issuer and audience are configurable. Logout: `POST /api/auth/logout` increments a new
+  `users.token_version` (migration V5), which every token carries and every request checks, so all of the
+  user's tokens die. Roles are read from the database on each request, and a token whose role claim disagrees
+  is rejected. V5 also adds a CHECK that stored emails are trimmed and lower-cased. In-memory rate limiting on
+  login (per client IP and per normalized email) and register (per IP): 429 with `Retry-After` and the standard
+  error JSON; single instance only. CSRF stays disabled only because the API is stateless and bearer-only (a
+  test asserts no `Set-Cookie`). The dashboard gets a logout button that revokes the token.
+
+### Rule updates (approved after U1 started; they win over the locked decisions above)
+- JWT: `JWT_SECRET` env var only, at least 32 bytes, fail fast at startup, no default. Validate `exp`, `iss`
+  and `aud`. Short-lived access token. Logout is required.
+- Email uniqueness is on the normalized email (trim + lowercase), enforced in the database and the service.
+- Idempotency is checked AFTER acquiring the user row lock and BEFORE any financial change, in the same
+  transaction as the order, so the key and the order are atomic.
+- The cost basis and realized P&L migration RECONSTRUCTS history by replaying FILLED orders in
+  `(created_at, id)` order. Never rounded `avg_cost * quantity`.
+- Portfolio snapshots: one at registration, one after each FILLED order, and one per affected user when an
+  instrument price changes. No fabricated history; skip a snapshot when nothing changed.
+- Coverage is reported as JaCoCo instruction, line and branch coverage separately, and the SonarCloud number
+  separately, saying which is which.
+- The frontend keeps working at every phase. Minimal auth UI in U1; the full redesign only in U5.
+- No pushing, merging or deploying without explicit approval.
+
 - **Phases U2 to U7** are added here as they are approved.

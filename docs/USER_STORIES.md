@@ -85,6 +85,10 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 - `POST /api/auth/login` returns a JWT (HS256, valid 30 minutes) plus my id, name, email and role. A wrong password, an unknown email and a password-less account all return the same `401` message.
 - All user-scoped endpoints are under `/api/me/...` and identify me only from the token. A user id in the path, query or body is never used.
 - A missing, malformed, tampered or expired token returns `401`; a valid token without the needed role returns `403`. Both use the standard error JSON.
+- `POST /api/auth/logout` returns `204` and revokes all my tokens: any of them used afterwards gets `401`. The dashboard has a Log out button that does this.
+- Emails are trimmed and lower-cased, so `A@x.com` and ` a@x.com ` are the same account (`409` on the second).
+- Too many login or registration attempts return `429` with a `Retry-After` header and the standard error JSON.
+- My role is read from the database on each request; a token claiming a different role is rejected (`401`), and registration ignores any `role` field.
 - Seeded demo users have no password and cannot log in.
 - An `ADMIN` is created at startup from `ADMIN_EMAIL`/`ADMIN_PASSWORD` if set and not already registered. An existing account is never promoted.
 - Swagger UI, the OpenAPI docs, `/actuator/health` and the auth endpoints are public.

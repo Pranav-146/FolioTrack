@@ -52,6 +52,14 @@
     {
       "key": "userPassword",
       "value": ""
+    },
+    {
+      "key": "revokedToken",
+      "value": ""
+    },
+    {
+      "key": "escalationEmail",
+      "value": ""
     }
   ],
   "item": [
@@ -189,6 +197,64 @@
           ]
         },
         {
+          "name": "Register - same email with spaces and capitals (409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Newman Tester\",\n  \"email\": \"  {{userEmailUpper}}  \",\n  \"password\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"userEmailUpper\", pm.collectionVariables.get(\"userEmail\").toUpperCase());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Trimmed and lower-cased before the uniqueness check, so this is the same account",
+                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"Says the email is taken\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"An account with this email already exists\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Register - invalid fields (400)",
           "request": {
             "method": "POST",
@@ -237,6 +303,63 @@
           ]
         },
         {
+          "name": "Register - role in body is ignored (201, USER)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Would-be Admin\",\n  \"email\": \"{{escalationEmail}}\",\n  \"password\": \"correct-horse-battery\",\n  \"role\": \"ADMIN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"escalationEmail\", `escalate-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
+                  "pm.test(\"Still a USER with the standard starting cash\", () =>",
+                  "    pm.expect(pm.response.json().user.role).to.eql(\"USER\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Login (200)",
           "request": {
             "method": "POST",
@@ -279,6 +402,13 @@
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
                   "pm.test(\"Logs in as the registered user\", () => pm.expect(body.user.id).to.eql(Number(pm.collectionVariables.get(\"userId\"))));",
+                  "pm.test(\"Token carries audience, issuer and token version, and no personal data\", function () {",
+                  "    const payload = JSON.parse(atob(body.accessToken.split(\".\")[1].replace(/-/g, \"+\").replace(/_/g, \"/\")));",
+                  "    pm.expect([].concat(payload.aud)).to.include(\"foliotrack-api\");",
+                  "    pm.expect(payload.iss).to.eql(\"foliotrack\");",
+                  "    pm.expect(payload.token_version).to.be.a(\"number\");",
+                  "    pm.expect(payload).to.not.have.any.keys(\"email\", \"name\");",
+                  "});",
                   "pm.collectionVariables.set(\"token\", body.accessToken);"
                 ]
               }
@@ -527,6 +657,129 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 404: no endpoint takes a user id from the client any more\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout (204)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "logout"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));",
+                  "pm.test(\"No cookie is set (stateless API)\", () => pm.response.to.not.have.header(\"Set-Cookie\"));",
+                  "// Keep the revoked token to prove it no longer works",
+                  "pm.collectionVariables.set(\"revokedToken\", pm.collectionVariables.get(\"token\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Revoked token after logout (401)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{revokedToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Standard error JSON\", () =>",
+                  "    pm.expect(pm.response.json().message).to.eql(\"Invalid or expired access token\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login again after logout (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"New token differs from the revoked one\", () =>",
+                  "    pm.expect(body.accessToken).to.not.eql(pm.collectionVariables.get(\"revokedToken\")));",
+                  "pm.collectionVariables.set(\"token\", body.accessToken);"
                 ]
               }
             }

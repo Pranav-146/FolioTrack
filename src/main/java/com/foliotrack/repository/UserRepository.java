@@ -4,6 +4,7 @@ import com.foliotrack.domain.User;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import java.util.Optional;
@@ -25,4 +26,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     @Query("SELECT count(u) > 0 FROM User u WHERE lower(u.email) = :email")
     boolean existsByNormalizedEmail(String email);
+
+    // Runs on EVERY authenticated request (see TokenStateAuthenticationConverter), so it selects two columns by
+    // primary key rather than loading the whole entity
+    @Query("SELECT new com.foliotrack.repository.UserTokenState(u.tokenVersion, u.role) FROM User u WHERE u.id = :id")
+    Optional<UserTokenState> findTokenStateById(Long id);
+
+    // One atomic UPDATE in the database (no read-modify-write in Java), so two logouts at once can't lose an
+    // increment. Returns the number of rows changed: 0 if the account no longer exists.
+    @Modifying
+    @Query("UPDATE User u SET u.tokenVersion = u.tokenVersion + 1 WHERE u.id = :id")
+    int incrementTokenVersion(Long id);
 }

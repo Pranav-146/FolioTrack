@@ -39,6 +39,11 @@ public class User {
     @Column(nullable = false, length = 10)
     private Role role = Role.USER;
 
+    // Copied into every access token and compared on each request; logout increments it (V5). Only written by
+    // UserRepository.incrementTokenVersion, so no setter.
+    @Column(name = "token_version", nullable = false)
+    private int tokenVersion;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -91,6 +96,10 @@ public class User {
 
     public Role getRole() {
         return role;
+    }
+
+    public int getTokenVersion() {
+        return tokenVersion;
     }
 
     public Instant getCreatedAt() {

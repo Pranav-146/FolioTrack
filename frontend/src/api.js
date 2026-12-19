@@ -10,13 +10,29 @@ export class ApiRequestError extends Error {
   }
 }
 
+// The access token lives in memory only, so a page reload logs the user out. That is deliberate for now:
+// nothing persistent for an injected script to read. Phase 5 revisits storage along with the UI redesign.
+let accessToken = null
+let onUnauthorized = () => {}
+
+export function setAccessToken(token) {
+  accessToken = token
+}
+
+// App registers a callback that logs out when an authenticated call comes back 401 (expired or invalid token)
+export function setUnauthorizedHandler(handler) {
+  onUnauthorized = handler
+}
+
 async function request(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json' }
+  const isAuthCall = path.startsWith('/api/auth/')
+  // Never send a (possibly expired) token to login/register; everything else needs it
+  if (accessToken && !isAuthCall) headers.Authorization = `Bearer ${accessToken}`
+
   let response
   try {
-    response = await fetch(API_BASE + path, {
-      ...options,
-      headers: { 'Content-Type': 'application/json' },
-    })
+    response = await fetch(API_BASE + path, { ...options, headers })
   } catch {
     // fetch only rejects when no response arrived at all (server down, CORS blocked, offline)
     throw new ApiRequestError(0, `Cannot reach the API at ${API_BASE}. Is the backend running?`)
@@ -28,21 +44,33 @@ async function request(path, options = {}) {
 
   // Not every failure comes from our handler (e.g. a proxy's HTML error page), so parse defensively
   const body = await response.json().catch(() => null)
-  throw new ApiRequestError(
+  const error = new ApiRequestError(
     response.status,
     body?.message ?? `Request failed with HTTP ${response.status}`,
     body?.fieldErrors ?? [],
   )
+  // A 401 from login is just "wrong password"; from anything else it means the session is over
+  if (response.status === 401 && !isAuthCall) onUnauthorized()
+  throw error
 }
 
-export function getPortfolio(userId) {
-  return request(`/api/users/${userId}/portfolio`)
+export function login(email, password) {
+  return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
 }
 
-export function placeOrder(userId, order) {
-  return request(`/api/users/${userId}/orders`, { method: 'POST', body: JSON.stringify(order) })
+export function register(name, email, password) {
+  return request('/api/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) })
 }
 
-export function ask(userId, question) {
-  return request(`/api/users/${userId}/ask`, { method: 'POST', body: JSON.stringify({ question }) })
+// No user id anywhere below: the backend takes the user from the token
+export function getPortfolio() {
+  return request('/api/me/portfolio')
+}
+
+export function placeOrder(order) {
+  return request('/api/me/orders', { method: 'POST', body: JSON.stringify(order) })
+}
+
+export function ask(question) {
+  return request('/api/me/ask', { method: 'POST', body: JSON.stringify({ question }) })
 }

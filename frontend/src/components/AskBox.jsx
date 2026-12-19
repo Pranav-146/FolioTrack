@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ask } from '../api.js'
 import ErrorMessage from './ErrorMessage.jsx'
 
-export default function AskBox({ userId }) {
+export default function AskBox() {
   const [question, setQuestion] = useState('')
   const [response, setResponse] = useState(null)
   const [error, setError] = useState(null)
@@ -14,7 +14,7 @@ export default function AskBox({ userId }) {
     setResponse(null)
     setError(null)
     try {
-      setResponse(await ask(userId, question))
+      setResponse(await ask(question))
     } catch (err) {
       setError(err)
     } finally {

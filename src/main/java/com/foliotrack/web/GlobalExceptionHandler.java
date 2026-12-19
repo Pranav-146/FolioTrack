@@ -2,7 +2,10 @@ package com.foliotrack.web;
 
 import com.foliotrack.dto.ApiError;
 import com.foliotrack.dto.ApiError.FieldViolation;
+import com.foliotrack.exception.EmailAlreadyRegisteredException;
+import com.foliotrack.exception.InvalidCredentialsException;
 import com.foliotrack.exception.InvalidOrderException;
+import com.foliotrack.exception.InvalidPasswordException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
 import com.foliotrack.exception.QueryRejectedException;
@@ -23,7 +26,6 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-import java.time.Instant;
 import java.util.List;
 
 // @RestControllerAdvice applies these handlers to every controller, so error handling lives in one place
@@ -42,6 +44,23 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(InvalidOrderException.class)
     public ResponseEntity<Object> handleInvalidOrder(InvalidOrderException ex, WebRequest request) {
+        return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
+    }
+
+    // Failed login. The exception's message is the same for every cause, so it can be returned as-is.
+    // No WWW-Authenticate header: this is a wrong username/password, not a missing or bad token.
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ResponseEntity<Object> handleInvalidCredentials(InvalidCredentialsException ex, WebRequest request) {
+        return build(HttpStatus.UNAUTHORIZED, ex.getMessage(), request, List.of());
+    }
+
+    @ExceptionHandler(EmailAlreadyRegisteredException.class)
+    public ResponseEntity<Object> handleEmailTaken(EmailAlreadyRegisteredException ex, WebRequest request) {
+        return build(HttpStatus.CONFLICT, ex.getMessage(), request, List.of());
+    }
+
+    @ExceptionHandler(InvalidPasswordException.class)
+    public ResponseEntity<Object> handleInvalidPassword(InvalidPasswordException ex, WebRequest request) {
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
     }
 
@@ -124,12 +143,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static ApiError apiError(HttpStatusCode status, String message, WebRequest request,
                                      List<FieldViolation> fieldErrors) {
-        return new ApiError(
-                Instant.now(),
-                status.value(),
-                HttpStatus.valueOf(status.value()).getReasonPhrase(),
-                message,
-                ((ServletWebRequest) request).getRequest().getRequestURI(),
-                fieldErrors);
+        return ApiError.of(HttpStatus.valueOf(status.value()), message,
+                ((ServletWebRequest) request).getRequest().getRequestURI(), fieldErrors);
     }
 }

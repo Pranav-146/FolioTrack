@@ -26,6 +26,15 @@ spring:
       read-timeout: 30s
 
 foliotrack:
+  jwt:
+    # HS256 signing key, at least 32 bytes. Required: the app refuses to start without it. Never committed.
+    secret: ${JWT_SECRET}
+    ttl: 30m
+    issuer: foliotrack
+  # Optional first ADMIN account, created at startup if both are set and the email isn't registered yet
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
   cors:
     # The only browser origin allowed to call the API: the Vite dev server for the React dashboard
     allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
@@ -42,6 +51,16 @@ foliotrack:
     api-key: ${LLM_API_KEY:}
     model: ${LLM_MODEL:gemini-3.6-flash}
     base-url: ${LLM_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+
+# Only the health endpoint is exposed over HTTP, and without details (DB status etc.), since it is public
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
 
 springdoc:
   swagger-ui:

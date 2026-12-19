@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -17,6 +16,8 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import static com.foliotrack.web.AuthenticatedUsers.admin;
+import static com.foliotrack.web.AuthenticatedUsers.user;
 import static com.foliotrack.web.ApiErrorMatchers.apiError;
 import static com.foliotrack.web.ApiErrorMatchers.apiErrorWithoutFieldErrors;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,9 +30,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 // @WebMvcTest starts only the web layer (this controller, GlobalExceptionHandler, Jackson, validation):
-// no database, no services. The service is a Mockito mock, so these tests check HTTP behaviour only:
+// no database, no services. @WebLayerTest adds the real security rules: listing needs a login,
+// updating a price needs ADMIN (both enforced end to end in SecurityConfigTest). The service is a Mockito mock, so these tests check HTTP behaviour only:
 // URL mapping, status codes, JSON shape and request validation.
-@WebMvcTest(InstrumentController.class)
+@WebLayerTest(InstrumentController.class)
 class InstrumentControllerTest {
 
     private static final Instant UPDATED_AT = Instant.parse("2026-10-31T10:00:00Z");
@@ -48,7 +50,7 @@ class InstrumentControllerTest {
                 new InstrumentResponse("AAPL", "Apple Inc.", new BigDecimal("227.50"), UPDATED_AT),
                 new InstrumentResponse("MSFT", "Microsoft Corporation", new BigDecimal("415.30"), UPDATED_AT)));
 
-        mockMvc.perform(get("/api/instruments"))
+        mockMvc.perform(get("/api/instruments").with(user(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].symbol").value("AAPL"))
@@ -63,7 +65,7 @@ class InstrumentControllerTest {
         when(instrumentService.updatePrice("AAPL", new BigDecimal("230.10")))
                 .thenReturn(new InstrumentResponse("AAPL", "Apple Inc.", new BigDecimal("230.10"), UPDATED_AT));
 
-        mockMvc.perform(put("/api/instruments/AAPL/price")
+        mockMvc.perform(put("/api/instruments/AAPL/price").with(admin(9))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"price\": 230.10}"))
                 .andExpect(status().isOk())
@@ -77,7 +79,7 @@ class InstrumentControllerTest {
     void updatePriceForUnknownSymbolReturns404() throws Exception {
         when(instrumentService.updatePrice(any(), any())).thenThrow(new NotFoundException("Instrument not found: XYZ"));
 
-        mockMvc.perform(put("/api/instruments/XYZ/price")
+        mockMvc.perform(put("/api/instruments/XYZ/price").with(admin(9))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"price\": 10.00}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, "/api/instruments/XYZ/price"))
@@ -89,7 +91,7 @@ class InstrumentControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"0", "-5.00", "0.001", "12.345", "12345678901.00"})
     void updatePriceWithInvalidPriceReturns400WithFieldError(String price) throws Exception {
-        mockMvc.perform(put("/api/instruments/AAPL/price")
+        mockMvc.perform(put("/api/instruments/AAPL/price").with(admin(9))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"price\": " + price + "}"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, "/api/instruments/AAPL/price"))
@@ -102,7 +104,7 @@ class InstrumentControllerTest {
 
     @Test
     void updatePriceWithMissingPriceReturns400() throws Exception {
-        mockMvc.perform(put("/api/instruments/AAPL/price")
+        mockMvc.perform(put("/api/instruments/AAPL/price").with(admin(9))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, "/api/instruments/AAPL/price"))

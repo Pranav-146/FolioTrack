@@ -4,13 +4,13 @@ import com.foliotrack.service.InstrumentService;
 import com.foliotrack.service.OrderService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static com.foliotrack.web.AuthenticatedUsers.user;
 import static com.foliotrack.web.ApiErrorMatchers.apiErrorWithoutFieldErrors;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -26,10 +26,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // Error paths that don't belong to one controller: DB constraint failures, unexpected crashes and
 // Spring MVC's own errors. Each must keep its correct status AND come back in the ApiError shape.
-@WebMvcTest({OrderController.class, InstrumentController.class})
+@WebLayerTest({OrderController.class, InstrumentController.class})
 class GlobalExceptionHandlerTest {
 
-    private static final String ORDERS_URL = "/api/users/1/orders";
+    private static final String ORDERS_URL = "/api/me/orders";
     private static final String VALID_ORDER = "{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1}";
 
     @Autowired
@@ -46,7 +46,7 @@ class GlobalExceptionHandlerTest {
         when(orderService.placeOrder(eq(1L), any()))
                 .thenThrow(new DataIntegrityViolationException("violates check constraint \"users_cash_balance_check\""));
 
-        mockMvc.perform(post(ORDERS_URL).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.CONFLICT, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("Request violates a data constraint; no changes were saved"))
                 .andExpect(jsonPath("$.message").value(not(containsString("constraint \""))));
@@ -56,14 +56,14 @@ class GlobalExceptionHandlerTest {
     void unexpectedExceptionReturns500WithoutLeakingInternals() throws Exception {
         when(orderService.placeOrder(eq(1L), any())).thenThrow(new IllegalStateException("secret internal detail"));
 
-        mockMvc.perform(post(ORDERS_URL).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.INTERNAL_SERVER_ERROR, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("An unexpected error occurred"));
     }
 
     @Test
     void malformedJsonReturns400() throws Exception {
-        mockMvc.perform(post(ORDERS_URL).contentType(MediaType.APPLICATION_JSON).content("{\"symbol\": \"AAPL\","))
+        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content("{\"symbol\": \"AAPL\","))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value(containsString("malformed")));
 
@@ -73,7 +73,7 @@ class GlobalExceptionHandlerTest {
     // Jackson can't map "HOLD" onto the OrderSide enum; the message must not expose Java class names
     @Test
     void unknownOrderSideReturns400WithoutClassNames() throws Exception {
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"HOLD\", \"quantity\": 1}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL))
@@ -84,23 +84,23 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    void nonNumericUserIdReturns400() throws Exception {
-        mockMvc.perform(get("/api/users/abc/orders"))
-                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, "/api/users/abc/orders"));
+    void nonNumericPageReturns400() throws Exception {
+        mockMvc.perform(get(ORDERS_URL).param("page", "abc").with(user(1)))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL));
 
         verifyNoInteractions(orderService);
     }
 
     @Test
     void unsupportedMethodReturns405WithAllowHeader() throws Exception {
-        mockMvc.perform(delete("/api/instruments"))
+        mockMvc.perform(delete("/api/instruments").with(user(1)))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.METHOD_NOT_ALLOWED, "/api/instruments"))
                 .andExpect(header().string("Allow", containsString("GET")));
     }
 
     @Test
     void unknownUrlReturns404() throws Exception {
-        mockMvc.perform(get("/api/does-not-exist"))
+        mockMvc.perform(get("/api/does-not-exist").with(user(1)))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, "/api/does-not-exist"));
     }
 }

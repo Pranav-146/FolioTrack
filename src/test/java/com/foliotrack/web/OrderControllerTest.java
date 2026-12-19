@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -22,6 +21,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import static com.foliotrack.web.AuthenticatedUsers.user;
 import static com.foliotrack.web.ApiErrorMatchers.apiError;
 import static com.foliotrack.web.ApiErrorMatchers.apiErrorWithoutFieldErrors;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -29,16 +29,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(OrderController.class)
+@WebLayerTest(OrderController.class)
 class OrderControllerTest {
 
-    private static final String ORDERS_URL = "/api/users/1/orders";
+    private static final String ORDERS_URL = "/api/me/orders";
     private static final Instant CREATED_AT = Instant.parse("2026-10-31T10:00:00Z");
 
     @Autowired
@@ -54,7 +55,7 @@ class OrderControllerTest {
         when(orderService.placeOrder(eq(1L), any())).thenReturn(new OrderResponse(10L, "AAPL", OrderSide.BUY, 10,
                 new BigDecimal("227.50"), OrderStatus.FILLED, null, CREATED_AT));
 
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 10}"))
                 .andExpect(status().isCreated())
@@ -78,7 +79,7 @@ class OrderControllerTest {
         when(orderService.placeOrder(eq(1L), any())).thenReturn(new OrderResponse(11L, "AAPL", OrderSide.BUY, 1000,
                 new BigDecimal("227.50"), OrderStatus.REJECTED, reason, CREATED_AT));
 
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1000}"))
                 .andExpect(status().isCreated())
@@ -88,7 +89,7 @@ class OrderControllerTest {
 
     @Test
     void orderWithAllFieldsMissingReturns400ListingEveryInvalidField() throws Exception {
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, ORDERS_URL))
@@ -102,7 +103,7 @@ class OrderControllerTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
     void orderWithNonPositiveQuantityReturns400(int quantity) throws Exception {
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": " + quantity + "}"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, ORDERS_URL))
@@ -114,7 +115,7 @@ class OrderControllerTest {
 
     @Test
     void orderWithBlankSymbolReturns400() throws Exception {
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"  \", \"side\": \"SELL\", \"quantity\": 1}"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, ORDERS_URL))
@@ -127,22 +128,71 @@ class OrderControllerTest {
     void orderForUnknownSymbolReturns404() throws Exception {
         when(orderService.placeOrder(eq(1L), any())).thenThrow(new NotFoundException("Instrument not found: XYZ"));
 
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"XYZ\", \"side\": \"BUY\", \"quantity\": 1}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("Instrument not found: XYZ"));
     }
 
+    // The token is still valid but its account no longer exists: the service's lookup decides, not the token
     @Test
-    void orderForUnknownUserReturns404() throws Exception {
+    void orderForAccountThatNoLongerExistsReturns404() throws Exception {
         when(orderService.placeOrder(eq(99L), any())).thenThrow(new NotFoundException("User not found: 99"));
 
-        mockMvc.perform(post("/api/users/99/orders")
+        mockMvc.perform(post(ORDERS_URL).with(user(99))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1}"))
-                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, "/api/users/99/orders"))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("User not found: 99"));
+    }
+
+    // ---------- identity comes only from the token ----------
+
+    // A userId smuggled into the body is not a field of PlaceOrderRequest, so it is ignored;
+    // the order is placed for the user in the token
+    @Test
+    void placeOrderUsesUserIdFromTokenNotFromBody() throws Exception {
+        when(orderService.placeOrder(eq(7L), any())).thenReturn(new OrderResponse(10L, "AAPL", OrderSide.BUY, 1,
+                new BigDecimal("227.50"), OrderStatus.FILLED, null, CREATED_AT));
+
+        mockMvc.perform(post(ORDERS_URL).with(user(7))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\": 99, \"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1}"))
+                .andExpect(status().isCreated());
+
+        verify(orderService).placeOrder(7L, new PlaceOrderRequest("AAPL", OrderSide.BUY, 1));
+        verifyNoMoreInteractions(orderService);
+    }
+
+    @Test
+    void getOrdersUsesUserIdFromTokenNotFromQuery() throws Exception {
+        when(orderService.getOrders(7L, 0, 20)).thenReturn(new PageResponse<>(List.of(), 0, 20, 0, 0));
+
+        mockMvc.perform(get(ORDERS_URL).param("userId", "99").with(user(7)))
+                .andExpect(status().isOk());
+
+        verify(orderService).getOrders(7L, 0, 20);
+        verifyNoMoreInteractions(orderService);
+    }
+
+    // The old id-in-the-path URL is gone, so it can't be used to reach another user's orders
+    @Test
+    void oldUserIdPathNoLongerExists() throws Exception {
+        mockMvc.perform(get("/api/users/99/orders").with(user(7)))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, "/api/users/99/orders"));
+
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void placeOrderWithoutTokenIs401() throws Exception {
+        mockMvc.perform(post(ORDERS_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1}"))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNAUTHORIZED, ORDERS_URL));
+
+        verifyNoInteractions(orderService);
     }
 
     // The service re-checks its own rules for callers other than this controller; if it ever throws,
@@ -151,7 +201,7 @@ class OrderControllerTest {
     void invalidOrderExceptionFromServiceReturns400() throws Exception {
         when(orderService.placeOrder(eq(1L), any())).thenThrow(new InvalidOrderException("Quantity must be greater than 0"));
 
-        mockMvc.perform(post(ORDERS_URL)
+        mockMvc.perform(post(ORDERS_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"BUY\", \"quantity\": 1}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL))
@@ -166,7 +216,7 @@ class OrderControllerTest {
                 OrderStatus.FILLED, null, CREATED_AT);
         when(orderService.getOrders(1L, 0, 20)).thenReturn(new PageResponse<>(List.of(order), 0, 20, 1, 1));
 
-        mockMvc.perform(get(ORDERS_URL))
+        mockMvc.perform(get(ORDERS_URL).with(user(1)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content.length()").value(1))
                 .andExpect(jsonPath("$.content[0].id").value(10))
@@ -181,7 +231,7 @@ class OrderControllerTest {
     void getOrdersPassesRequestedPageAndSizeToService() throws Exception {
         when(orderService.getOrders(1L, 2, 5)).thenReturn(new PageResponse<>(List.of(), 2, 5, 0, 0));
 
-        mockMvc.perform(get(ORDERS_URL).param("page", "2").param("size", "5"))
+        mockMvc.perform(get(ORDERS_URL).with(user(1)).param("page", "2").param("size", "5"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.page").value(2))
                 .andExpect(jsonPath("$.size").value(5));
@@ -192,7 +242,7 @@ class OrderControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"0", "101"})
     void getOrdersWithSizeOutOfRangeReturns400(String size) throws Exception {
-        mockMvc.perform(get(ORDERS_URL).param("size", size))
+        mockMvc.perform(get(ORDERS_URL).with(user(1)).param("size", size))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("Validation failed"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("size"));
@@ -202,7 +252,7 @@ class OrderControllerTest {
 
     @Test
     void getOrdersWithNegativePageReturns400() throws Exception {
-        mockMvc.perform(get(ORDERS_URL).param("page", "-1"))
+        mockMvc.perform(get(ORDERS_URL).with(user(1)).param("page", "-1"))
                 .andExpect(apiError(HttpStatus.BAD_REQUEST, ORDERS_URL))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("page"));
 
@@ -210,10 +260,10 @@ class OrderControllerTest {
     }
 
     @Test
-    void getOrdersForUnknownUserReturns404() throws Exception {
+    void getOrdersForAccountThatNoLongerExistsReturns404() throws Exception {
         when(orderService.getOrders(99L, 0, 20)).thenThrow(new NotFoundException("User not found: 99"));
 
-        mockMvc.perform(get("/api/users/99/orders"))
-                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, "/api/users/99/orders"));
+        mockMvc.perform(get(ORDERS_URL).with(user(99)))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.NOT_FOUND, ORDERS_URL));
     }
 }

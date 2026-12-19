@@ -1,14 +1,14 @@
 package com.foliotrack.web;
 
 import com.foliotrack.dto.PortfolioResponse;
+import com.foliotrack.security.CurrentUserId;
 import com.foliotrack.service.PortfolioService;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/api/users/{userId}")
+@RequestMapping("/api/me")
 public class PortfolioController {
 
     private final PortfolioService portfolioService;
@@ -18,7 +18,7 @@ public class PortfolioController {
     }
 
     @GetMapping("/portfolio")
-    public PortfolioResponse getPortfolio(@PathVariable Long userId) {
+    public PortfolioResponse getPortfolio(@CurrentUserId Long userId) {
         return portfolioService.getPortfolio(userId);
     }
 }

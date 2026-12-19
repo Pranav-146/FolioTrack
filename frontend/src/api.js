@@ -26,9 +26,10 @@ export function setUnauthorizedHandler(handler) {
 
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' }
-  const isAuthCall = path.startsWith('/api/auth/')
-  // Never send a (possibly expired) token to login/register; everything else needs it
-  if (accessToken && !isAuthCall) headers.Authorization = `Bearer ${accessToken}`
+  // Login and register hand out tokens, so they never get one (a stale token there would only cause trouble).
+  // Everything else, logout included, sends it.
+  const isTokenRequest = path === '/api/auth/login' || path === '/api/auth/register'
+  if (accessToken && !isTokenRequest) headers.Authorization = `Bearer ${accessToken}`
 
   let response
   try {
@@ -39,7 +40,8 @@ async function request(path, options = {}) {
   }
 
   if (response.ok) {
-    return response.json()
+    // 204 No Content (logout) has no body to parse
+    return response.status === 204 ? null : response.json()
   }
 
   // Not every failure comes from our handler (e.g. a proxy's HTML error page), so parse defensively
@@ -50,7 +52,7 @@ async function request(path, options = {}) {
     body?.fieldErrors ?? [],
   )
   // A 401 from login is just "wrong password"; from anything else it means the session is over
-  if (response.status === 401 && !isAuthCall) onUnauthorized()
+  if (response.status === 401 && !isTokenRequest) onUnauthorized()
   throw error
 }
 
@@ -60,6 +62,11 @@ export function login(email, password) {
 
 export function register(name, email, password) {
   return request('/api/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) })
+}
+
+// Revokes the token on the server (every token of this user, in fact), so a copy of it can't be reused
+export function logout() {
+  return request('/api/auth/logout', { method: 'POST' })
 }
 
 // No user id anywhere below: the backend takes the user from the token

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { setAccessToken, setUnauthorizedHandler } from './api.js'
+import { logout, setAccessToken, setUnauthorizedHandler } from './api.js'
 import LoginForm from './components/LoginForm.jsx'
 import PortfolioTable from './components/PortfolioTable.jsx'
 import OrderForm from './components/OrderForm.jsx'
@@ -11,13 +11,26 @@ export default function App() {
   // Bumped after a FILLED order so PortfolioTable refetches; plain lifted state, no state library needed
   const [refreshKey, setRefreshKey] = useState(0)
 
-  function logOut() {
+  // Forget the session locally: back to the login form
+  function clearSession() {
     setAccessToken(null)
     setUser(null)
   }
 
-  // An expired or rejected token on any call sends the user back to the login form
-  useEffect(() => setUnauthorizedHandler(logOut), [])
+  // The Log out button: revoke the token on the server first, then clear locally. If the server call fails
+  // (offline, token already expired) the user is still logged out of this page.
+  async function logOut() {
+    try {
+      await logout()
+    } catch {
+      // nothing more to do: the local session is cleared below either way
+    }
+    clearSession()
+  }
+
+  // An expired or rejected token on any call sends the user back to the login form.
+  // clearSession, not logOut: the token was just refused, so there is nothing to revoke.
+  useEffect(() => setUnauthorizedHandler(clearSession), [])
 
   function handleLoggedIn(auth) {
     setAccessToken(auth.accessToken)

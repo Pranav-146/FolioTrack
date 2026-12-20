@@ -4,12 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -86,6 +91,89 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
         String bobRows = prompts.getAllValues().get(3);
         assertThat(aliceRows).contains("AAPL").doesNotContain("KO");
         assertThat(bobRows).contains("KO").doesNotContain("AAPL");
+    }
+
+    // The user id comes only from the token. Alice puts Bob's id everywhere a client could: query parameters on every
+    // read, the order body, and the old id-in-the-path URLs. She always gets her own data (unknown parameters and
+    // properties are ignored) or a 404, never Bob's.
+    @Test
+    void aUserIdSuppliedByTheClientIsIgnoredEverywhere() {
+        String bobId = String.valueOf(bob.id());
+        // History with a fixed window: its default window ends at "now", which differs between two calls
+        for (String path : List.of("/api/me/portfolio?page=0", "/api/me/orders?page=0", "/api/me/transactions?page=0",
+                "/api/me/portfolio/history?from=2020-01-01T00:00:00Z&to=2100-01-01T00:00:00Z")) {
+            ResponseEntity<String> response = get(path + "&userId=" + bobId + "&user_id=" + bobId + "&id=" + bobId,
+                    alice.token());
+            assertThat(response.getStatusCode()).as(path).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody()).as(path).isEqualTo(get(path, alice.token()).getBody());
+        }
+        assertThat(json(get("/api/me/portfolio?userId=" + bobId, alice.token())).get("userId").asLong())
+                .isEqualTo(alice.id());
+
+        // An order whose body names Bob is placed for Alice, the token's owner
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(alice.token());
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        ResponseEntity<String> order = rest.exchange("/api/me/orders?userId=" + bobId, HttpMethod.POST,
+                new HttpEntity<>(Map.of("symbol", "KO", "side", "BUY", "quantity", 1, "userId", bob.id(),
+                        "user_id", bob.id()), headers), String.class);
+        long orderId = filled(order).get("id").asLong();
+        assertThat(superuser().queryForObject("SELECT user_id FROM orders WHERE id = ?", Long.class, orderId))
+                .isEqualTo(alice.id());
+
+        for (String path : List.of("/api/users/" + bobId + "/portfolio", "/api/users/" + bobId + "/orders",
+                "/api/users/" + bobId + "/transactions", "/api/users/" + bobId + "/ask")) {
+            assertThat(get(path, alice.token()).getStatusCode()).as("GET " + path).isEqualTo(HttpStatus.NOT_FOUND);
+        }
+        assertThat(post("/api/users/" + bobId + "/orders", alice.token(), Map.of("symbol", "KO", "side", "BUY",
+                "quantity", 1)).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    // Everything Alice does (trade, ask, read) leaves every byte of Bob's data, through the API and in the
+    // database, exactly as it was
+    @Test
+    void aUsersActivityNeverChangesAnotherUsersData() {
+        String bobBefore = bobsView();
+        when(llmClient.complete(anyString(), anyString())).thenReturn("SELECT symbol FROM v_my_holdings", "answer");
+
+        filled(placeOrder(alice, "KO", "BUY", 3));
+        filled(placeOrder(alice, "AAPL", "SELL", 1));
+        assertThat(json(placeOrder(alice, "KO", "SELL", 1000)).get("status").asText()).isEqualTo("REJECTED");
+        assertThat(post("/api/me/ask", alice.token(), Map.of("question", "What do I hold?")).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        get("/api/me/portfolio/history", alice.token());
+
+        assertThat(bobsView()).isEqualTo(bobBefore);
+    }
+
+    // After logout, Alice's old token can neither read nor change anything, and nothing is written
+    @Test
+    void aRevokedTokenCanNeitherTradeNorAsk() {
+        String aliceBefore = rowsOf(alice.id());
+        assertThat(post("/api/auth/logout", alice.token(), null).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        String aliceAfterLogout = rowsOf(alice.id());
+
+        assertThat(placeOrder(alice, "KO", "BUY", 1).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(post("/api/me/ask", alice.token(), Map.of("question", "What do I hold?")).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get("/api/me/orders", alice.token()).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        assertThat(rowsOf(alice.id())).isEqualTo(aliceAfterLogout);
+        // Logout itself changed only the token version, not the portfolio
+        assertThat(aliceAfterLogout.replaceAll("\"token_version\": \\d+", ""))
+                .isEqualTo(aliceBefore.replaceAll("\"token_version\": \\d+", ""));
+        verify(llmClient, times(0)).complete(anyString(), anyString());
+    }
+
+    // Bob's data as Bob sees it through every user-scoped endpoint, plus his rows in the database
+    private String bobsView() {
+        StringBuilder view = new StringBuilder(rowsOf(bob.id()));
+        for (String path : List.of("/api/me/portfolio", "/api/me/orders", "/api/me/transactions",
+                "/api/me/portfolio/history?from=2020-01-01T00:00:00Z&to=2100-01-01T00:00:00Z")) {
+            view.append('\n').append(get(path, bob.token()).getBody());
+        }
+        return view.toString();
     }
 
     private void buy(TestUser user, String symbol, int quantity) {

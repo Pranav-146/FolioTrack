@@ -11,6 +11,7 @@ import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.QueryRejectedException;
 import com.foliotrack.llm.GeminiLlmClient;
 import com.foliotrack.llm.LlmClient;
+import com.foliotrack.llm.LlmTimeoutProperties;
 import com.foliotrack.repository.ReadOnlyQueryExecutor;
 import com.foliotrack.repository.UserRepository;
 import com.foliotrack.security.AskRateLimiter;
@@ -154,7 +155,7 @@ class AskLoggingTest {
     void geminiFailuresLogStatusAndTimingButNoBodyKeyOrPrompt() throws IOException {
         startFakeGemini();
         LlmClient gemini = new GeminiLlmClient(RestClient.builder(), fakeGeminiUrl(), API_KEY, "test-model",
-                Duration.ofSeconds(2), Duration.ofSeconds(2));
+                new LlmTimeoutProperties(Duration.ofSeconds(2), Duration.ofSeconds(2)));
         AskService service = service(gemini);
 
         queue(503, "{\"error\": {\"message\": \"" + UPSTREAM_BODY + " key=" + API_KEY + "\"}}");

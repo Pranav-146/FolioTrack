@@ -215,6 +215,48 @@ class GeminiLlmClientTest {
         assertThat(backoffs).hasValue(0);
     }
 
+    // The read timeout really comes from LlmTimeoutProperties (LLM_READ_TIMEOUT_SECONDS in production): the same
+    // 1.2 s reply is a 503 under a 300 ms timeout and an answer under a 3 s one. Built through the public
+    // constructor, the one Spring uses, with tiny timeouts so the test stays fast.
+    private static final Duration REPLY_DELAY = Duration.ofMillis(1200);
+
+    private GeminiLlmClient clientWithTimeouts(Duration readTimeout) {
+        return new GeminiLlmClient(RestClient.builder(), baseUrl(), KEY, "test-model",
+                new LlmTimeoutProperties(Duration.ofSeconds(2), readTimeout));
+    }
+
+    private void queueDelayedAnswer(String text) {
+        replies.add(exchange -> {
+            try {
+                // Waits REPLY_DELAY, or less if the test ends first; never longer
+                releaseSlowReplies.await(REPLY_DELAY.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            respond(exchange, 200, answer(text));
+        });
+    }
+
+    @Test
+    void aReplySlowerThanTheConfiguredReadTimeoutIsUnavailable() {
+        queueDelayedAnswer("too late");
+        long start = System.nanoTime();
+
+        assertUnavailable(() -> clientWithTimeouts(Duration.ofMillis(300)).complete(SYSTEM_PROMPT, QUESTION));
+
+        Duration took = Duration.ofNanos(System.nanoTime() - start);
+        assertThat(took).isGreaterThanOrEqualTo(Duration.ofMillis(300)).isLessThan(REPLY_DELAY);
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void aReplyWithinTheConfiguredReadTimeoutIsUsed() {
+        queueDelayedAnswer("on time");
+
+        assertThat(clientWithTimeouts(Duration.ofSeconds(3)).complete(SYSTEM_PROMPT, QUESTION)).isEqualTo("on time");
+        assertThat(requests).hasSize(1);
+    }
+
     // Nothing listening: the request never left this machine, so one retry is safe and cheap
     @Test
     void aRefusedConnectionIsRetriedOnceThenUnavailable() throws IOException {

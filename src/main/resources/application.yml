@@ -77,9 +77,11 @@ foliotrack:
     api-key: ${LLM_API_KEY:}
     model: ${LLM_MODEL:gemini-3.6-flash}
     base-url: ${LLM_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
-    # Per call. A slow or unreachable provider can't hang a request: see GeminiLlmClient for the retry rules.
-    connect-timeout: 5s
-    read-timeout: 30s
+    # Per HTTP attempt, in whole seconds (LlmTimeoutProperties checks the range at startup). A slow or unreachable
+    # provider can't hang a request: see GeminiLlmClient for the retry rules. 60 s because real Gemini calls were
+    # measured at 23-42 s; the README has the resulting worst case for one ask.
+    connect-timeout: ${LLM_CONNECT_TIMEOUT_SECONDS:5}s
+    read-timeout: ${LLM_READ_TIMEOUT_SECONDS:60}s
 
 # Only the health endpoint is exposed over HTTP, and without details (DB status etc.), since it is public
 management:

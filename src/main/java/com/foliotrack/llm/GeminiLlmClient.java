@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.http.client.ClientHttpRequestFactorySettings;
 import org.springframework.http.MediaType;
@@ -46,6 +47,8 @@ import java.util.stream.Collectors;
 //    their message, so they are never logged or chained. Logs get the status code or exception type and the time
 //    taken. The API key travels only in a request header.
 @Component
+// The timeouts are this client's own settings, so they are registered (and checked at startup) with it
+@EnableConfigurationProperties(LlmTimeoutProperties.class)
 @ConditionalOnProperty(name = "foliotrack.llm.provider", havingValue = "gemini", matchIfMissing = true)
 public class GeminiLlmClient implements LlmClient {
 
@@ -77,9 +80,9 @@ public class GeminiLlmClient implements LlmClient {
                            @Value("${foliotrack.llm.base-url}") String baseUrl,
                            @Value("${foliotrack.llm.api-key}") String apiKey,
                            @Value("${foliotrack.llm.model}") String model,
-                           @Value("${foliotrack.llm.connect-timeout:5s}") Duration connectTimeout,
-                           @Value("${foliotrack.llm.read-timeout:30s}") Duration readTimeout) {
-        this(restClientBuilder, baseUrl, apiKey, model, connectTimeout, readTimeout, GeminiLlmClient::jitteredPause);
+                           LlmTimeoutProperties timeouts) {
+        this(restClientBuilder, baseUrl, apiKey, model, timeouts.connectTimeout(), timeouts.readTimeout(),
+                GeminiLlmClient::jitteredPause);
     }
 
     GeminiLlmClient(RestClient.Builder restClientBuilder, String baseUrl, String apiKey, String model,

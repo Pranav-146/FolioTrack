@@ -196,17 +196,17 @@ V1's order-history index was kept (the incremental sort touches only the 20-odd 
    - questions of at most 500 characters (`400`);
    - at most 100 rows;
    - at most 32 KB of result JSON passed on to the summary call. The cut is made at whole rows, the response says `truncated: true`, and the answer prompt must say the answer covers part of the data. If not even one row fits, the request gets `422`.
-6. **LLM failures:** explicit connect (5 s) and read (30 s) timeouts.
+6. **LLM failures:** explicit connect (5 s) and read (60 s) timeouts per HTTP attempt. They are set in whole seconds through `LLM_CONNECT_TIMEOUT_SECONDS` and `LLM_READ_TIMEOUT_SECONDS`. The app refuses to start on 0, a negative value, or a read timeout above 120 s. The read timeout is 60 s because real Gemini calls were measured at 23–42 s, so a 30 s limit turned many asks into `503`.
    - Unreachable, timeout, `429`, `4xx` or `5xx` → `503`. A malformed, empty or safety-blocked answer → `502`. Both use fixed messages.
    - One retry with 200–600 ms of jitter, only on `500/502/503/504` and refused connections. Never on a read timeout, `429` or other `4xx`.
 7. **Logging:** one line per ask: user id, outcome (with the rejection rule or SQLSTATE), a SHA-256 prefix and the length of the SQL, rows, `truncated`, and timings. Never logged: the question, the SQL, result rows, database error text, the prompts, the LLM's response body or the API key. `AskLoggingTest` asserts this on the success, rejection, DB-error and LLM-failure paths.
 
 *Worst-case latency of one ask, from these settings:*
-- One HTTP attempt to the LLM takes at most 35 s: a 5 s connect timeout plus a 30 s read timeout.
-- Each LLM call is at most 35 + 0.6 (jitter) + 35 = 70.6 s. That needs the first attempt to end in a retryable error (a 5xx or a connect failure) at the last moment, and the retry to hang. A read timeout itself is never retried.
-- One ask = SQL-generation call (≤ 70.6 s) + validator parse (≤ 2 s parser timeout) + query (≤ 6 s; the server cancels at 5 s, the client at 6 s) + summary call (≤ 70.6 s).
+- One HTTP attempt to the LLM takes at most 5 (connect) + 60 (read) = 65 s.
+- Each LLM call is at most 65 (attempt) + 0.6 (largest retry delay) + 65 (retry) = 130.6 s. That needs the first attempt to end in a retryable error (a 5xx or a connect failure) at the last moment, and the retry to hang. A read timeout itself is never retried.
+- One ask = SQL-generation call (≤ 130.6 s) + validator parse (≤ 2 s parser timeout) + query (≤ 6 s; the server cancels at 5 s, the client at 6 s) + summary call (≤ 130.6 s) = 269.2 s.
 
-That is **about 149 s** in theory. A typical ask is two LLM calls and a millisecond query.
+That is **about 269 s (4.5 min)** in theory. A typical ask is two LLM calls and a millisecond query. In general the worst case is 2 × (2 × (connect + read) + 0.6) + 8 s, so the 120 s read-timeout ceiling would allow about 509 s.
 
 *JSqlParser is pinned* (`jsqlparser.version` in `pom.xml`). The validator's safety depends on how it parses SQL, so **any upgrade must rerun the full `SqlValidatorTest`**. Its deny-by-default guard test feeds constructs that are not on the allowlist and expects each to be refused: if a new parser version makes one of them pass, the upgrade has allowed something by default.
 
@@ -224,12 +224,12 @@ That is **about 149 s** in theory. A typical ask is two LLM calls and a millisec
 
 | What | Result |
 |---|---|
-| Unit + controller tests (surefire, `*Test`, no DB) | **565 tests**, 0 failures |
-| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **132 tests**, 0 failures (whole `./mvnw verify`: about 3 min locally) |
+| Unit + controller tests (surefire, `*Test`, no DB) | **579 tests**, 0 failures |
+| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **132 tests**, 0 failures (whole `./mvnw verify`: about 3–4 min locally) |
 | Flake check: the 9 concurrency/isolation IT classes run 10 times in a row (Phase 3) | **570 test executions, 0 failures** |
 | Flake check: the 5 ask/isolation IT classes run 10 times in a row (Phase U4) | **530 test executions, 0 failures** |
-| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **97.6 %** instruction (6196/6350), **96.9 %** line (1228/1267), **87.0 %** branch (482/554) |
-| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **94.8 %** instruction (6020/6350), **93.1 %** line (1179/1267), **85.7 %** branch (475/554) |
+| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **97.5 %** instruction (6261/6420), **96.9 %** line (1240/1280), **86.7 %** branch (496/572) |
+| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **94.8 %** instruction (6085/6420), **93.0 %** line (1191/1280), **85.5 %** branch (489/572) |
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |

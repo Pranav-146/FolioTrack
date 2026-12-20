@@ -164,13 +164,51 @@ V1's order-history index was kept (the incremental sort touches only the 20-odd 
 
 **A rejected order returns `201`.** A BUY you can't afford still creates and stores an order resource, with `status: REJECTED` and a reason. That is a business outcome, not a client error. `4xx` is reserved for bad input (`400`) and unknown users or symbols (`404`).
 
-**GenAI defense in depth.** The LLM writes SQL, so every layer assumes the one before it can fail:
-1. **Prompt:** a versioned template ([`ask-sql-v2.txt`](src/main/resources/prompts/ask-sql-v2.txt); v1 is kept for reference) shows the LLM only the user-scoped views, with few-shot examples. V9 recreated the views with the new `realized_pnl` columns, keeping `security_barrier`, the `app.user_id` filter and the read-only grants (a dropped view loses its grants, so they are re-granted in the same migration and tested).
-2. **Validator:** [`SqlValidator`](src/main/java/com/foliotrack/service/SqlValidator.java) allows only a single `SELECT`, with no `;`, `--` or `/*`. It blocks write/DDL keywords plus `SET` and `INTO`, and blocks functions such as `set_config` and `pg_*`. JSqlParser must parse the query and find only allowlisted views. The query is then wrapped as `SELECT * FROM (<query>) q LIMIT 100`. A query that fails these checks returns `422` and never runs.
-3. **Database:** the query runs on a separate `foliotrack_readonly` role ([V3 migration](src/main/resources/db/migration/V3__ask_views_and_readonly_role.sql)).
+**GenAI defense in depth.** The LLM writes SQL, so every layer assumes the one before it can fail. Each layer below is tested with the layers before it bypassed.
+1. **Prompt:** a versioned template ([`ask-sql-v3.txt`](src/main/resources/prompts/ask-sql-v3.txt); v1 and v2 are kept for reference) shows the LLM only the user-scoped views, the functions it may use, and few-shot examples. V9 recreated the views with the new `realized_pnl` columns, keeping `security_barrier`, the `app.user_id` filter and the read-only grants (a dropped view loses its grants, so they are re-granted in the same migration and tested).
+2. **Validator, deny by default:** [`SqlValidator`](src/main/java/com/foliotrack/service/SqlValidator.java) parses the query with JSqlParser and accepts only what is on an allowlist:
+   - **Text checks, before parsing:**
+     - at most 1000 characters, printable ASCII only;
+     - none of `"` `\` `$` `` ` `` `{` `}` `?`, which rule out quoted identifiers, escapes, dollar quoting and JDBC escapes;
+     - no `;`, `--` or `/*`;
+     - parentheses nested at most 8 deep;
+     - the query must start with `SELECT`.
+   - **One plain `SELECT`:** no `WITH`, `UNION`, `VALUES`. `FROM`/`JOIN` may only name the four views (bare, unqualified names) or a subquery over them.
+   - **Allowed contents:**
+     - only the views' own columns and the query's own aliases (this also keeps out `current_user` and other special values);
+     - a fixed set of operators and of cast types;
+     - 22 functions (aggregates, `coalesce`/`nullif`, rounding, `lower`/`upper`, `date_trunc`, `now`, …).
+   - **How deny-by-default is enforced:**
+     - The walk over expressions and `FROM` items is a pattern-matching `switch` ending in `default -> reject`.
+     - `SELECT`, tables, joins and function calls are rebuilt from only their allowed parts and compared with the original. So `FOR UPDATE`, `INTO`, `WINDOW`, `FILTER`, `LATERAL`, window functions and function tables are refused without being listed one by one.
+   - **Size caps:** 250 AST nodes, depth 20, 3 joins.
+   - **Wrapping:** the query becomes `SELECT * FROM (<query>) q LIMIT 101`; the extra row shows when the result was cut off.
+   - **Rejections:** a rejected query returns `422` with one generic message, never says which rule fired, and never runs.
+3. **Executor guard:** [`ReadOnlyQueryExecutor`](src/main/java/com/foliotrack/repository/ReadOnlyQueryExecutor.java) refuses any `;` itself.
+   - *Measured, not assumed:* the PostgreSQL JDBC driver splits `a; b` on the client and runs both statements, through a `PreparedStatement` too. With the validator bypassed, a stacked `SET statement_timeout = 0` let a 10 s `pg_sleep` run in full, and a stacked `SET app.user_id = …` switched the user inside the transaction. The rows never came back, because the driver then fails on "no results", but the statements ran. `AskDatabaseGuardIT` pins this behaviour.
+   - Two independent timeouts: the server's 5 s `statement_timeout` (`SET LOCAL` on every run) and a 6 s client-side JDBC query timeout, which cancels even if the server setting were changed.
+4. **Database:** the query runs on a separate `foliotrack_readonly` role ([V3 migration](src/main/resources/db/migration/V3__ask_views_and_readonly_role.sql)).
    - The role has `SELECT` on the `v_my_*` views only. The views are `security_barrier` and filter on `current_setting('app.user_id')`.
    - The executor sets `app.user_id` with `SET LOCAL` inside a read-only transaction that is always rolled back.
-   - There is a 5 s `statement_timeout`, and `set_config` is revoked from `PUBLIC`.
+   - `set_config` is revoked from `PUBLIC`.
+5. **Limits:**
+   - a per-user ask budget (10 per minute, 100 per day, then `429` with `Retry-After`);
+   - questions of at most 500 characters (`400`);
+   - at most 100 rows;
+   - at most 32 KB of result JSON passed on to the summary call. The cut is made at whole rows, the response says `truncated: true`, and the answer prompt must say the answer covers part of the data. If not even one row fits, the request gets `422`.
+6. **LLM failures:** explicit connect (5 s) and read (30 s) timeouts.
+   - Unreachable, timeout, `429`, `4xx` or `5xx` → `503`. A malformed, empty or safety-blocked answer → `502`. Both use fixed messages.
+   - One retry with 200–600 ms of jitter, only on `500/502/503/504` and refused connections. Never on a read timeout, `429` or other `4xx`.
+7. **Logging:** one line per ask: user id, outcome (with the rejection rule or SQLSTATE), a SHA-256 prefix and the length of the SQL, rows, `truncated`, and timings. Never logged: the question, the SQL, result rows, database error text, the prompts, the LLM's response body or the API key. `AskLoggingTest` asserts this on the success, rejection, DB-error and LLM-failure paths.
+
+*Worst-case latency of one ask, from these settings:*
+- One HTTP attempt to the LLM takes at most 35 s: a 5 s connect timeout plus a 30 s read timeout.
+- Each LLM call is at most 35 + 0.6 (jitter) + 35 = 70.6 s. That needs the first attempt to end in a retryable error (a 5xx or a connect failure) at the last moment, and the retry to hang. A read timeout itself is never retried.
+- One ask = SQL-generation call (≤ 70.6 s) + validator parse (≤ 2 s parser timeout) + query (≤ 6 s; the server cancels at 5 s, the client at 6 s) + summary call (≤ 70.6 s).
+
+That is **about 149 s** in theory. A typical ask is two LLM calls and a millisecond query.
+
+*JSqlParser is pinned* (`jsqlparser.version` in `pom.xml`). The validator's safety depends on how it parses SQL, so **any upgrade must rerun the full `SqlValidatorTest`**. Its deny-by-default guard test feeds constructs that are not on the allowlist and expects each to be refused: if a new parser version makes one of them pass, the upgrade has allowed something by default.
 
 **CORS allowlist.** Only the dashboard origin (`http://localhost:5173`, configurable) can call the API from a browser, with `GET`/`POST`/`PUT` and the `Content-Type`, `Authorization` and `Idempotency-Key` headers. Spring Security's CORS filter answers preflights before authentication ([`CorsConfig`](src/main/java/com/foliotrack/config/CorsConfig.java)).
 
@@ -186,11 +224,12 @@ V1's order-history index was kept (the incremental sort touches only the 20-odd 
 
 | What | Result |
 |---|---|
-| Unit + controller tests (surefire, `*Test`, no DB) | **311 tests**, 0 failures |
-| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **92 tests**, 0 failures (whole `./mvnw verify`: about 2 min locally) |
-| Flake check: the 9 concurrency/isolation IT classes run 10 times in a row | **570 test executions, 0 failures** |
-| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **98.4 %** instruction (3742/3804), **97.8 %** line (788/806), **93.6 %** branch (161/172) |
-| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **94.3 %** instruction (3589/3804), **92.2 %** line (743/806), **90.7 %** branch (156/172) |
+| Unit + controller tests (surefire, `*Test`, no DB) | **565 tests**, 0 failures |
+| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **132 tests**, 0 failures (whole `./mvnw verify`: about 3 min locally) |
+| Flake check: the 9 concurrency/isolation IT classes run 10 times in a row (Phase 3) | **570 test executions, 0 failures** |
+| Flake check: the 5 ask/isolation IT classes run 10 times in a row (Phase U4) | **530 test executions, 0 failures** |
+| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **97.6 %** instruction (6196/6350), **96.9 %** line (1228/1267), **87.0 %** branch (482/554) |
+| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **94.8 %** instruction (6020/6350), **93.1 %** line (1179/1267), **85.7 %** branch (475/554) |
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |
@@ -215,7 +254,20 @@ V1's order-history index was kept (the incremental sort touches only the 20-odd 
 
 Each test class deletes the users it created; none relies on the seeded users.
 - **Rate limiter tests** ([`RateLimiterTest`](src/test/java/com/foliotrack/security/RateLimiterTest.java), [`AuthRateLimiterTest`](src/test/java/com/foliotrack/security/AuthRateLimiterTest.java)) drive a movable clock, so window resets and `Retry-After` values are exact without sleeping.
-- **`SqlValidator` tests** cover allowed queries plus injection attempts: stacked statements, comments, forbidden keywords and functions, Unicode-escaped identifiers, and non-allowlisted tables.
+- **`SqlValidator` tests** (270) cover the deny-by-default AST walk. The positive cases accept every allowlisted function, cast type and clause, plus every few-shot example in `ask-sql-v2.txt` and `ask-sql-v3.txt`. The negative cases cover stacked statements, comments, quoting tricks, non-ASCII characters, other dialects' syntax, set-returning and admin functions, base tables and catalogs, CTEs, LATERAL, UNION, window functions, FILTER, FOR UPDATE, INTO, and size and nesting limits. One test feeds in constructs that are not on the allowlist, so that a JSqlParser upgrade that adds new node types is caught.
+- **Ask hardening tests (Phase U4):**
+  - `AskServiceTest`: hostile generated SQL is never executed; the row and byte caps set the `truncated` flag; the rate limit is checked first.
+  - `AskLoggingTest`: no question, SQL, row value, prompt or API key appears in any log line.
+  - `GeminiLlmClientTest`: runs against a real local HTTP server, covering real timeouts, 503 vs 502, and a single retry.
+  - [`AskDatabaseGuardIT`](src/test/java/com/foliotrack/integration/AskDatabaseGuardIT.java): sends hostile SQL straight to the executor as the read-only role, with the validator bypassed. It also pins the measured fact that pgjdbc runs both halves of `a; b`.
+  - [`AskEndToEndIT`](src/test/java/com/foliotrack/integration/AskEndToEndIT.java): the whole `/api/me/ask` flow, including the 429 response.
+
+  These tests were mutation-checked; each mutation broke at least one test:
+  - removing the function allowlist: 29 tests failed;
+  - turning the expression `default -> reject` into accept: 9 failed;
+  - the same change for FROM items: 9 failed;
+  - removing the payload cap: 2 failed;
+  - logging the question: all 4 logging tests failed.
 - **Manual checks** run against a local dev stack, not in CI, and both pass. They need bash (Git Bash on Windows) and the running `docker compose` stack. Both change the dev data, so don't run them anywhere else.
   ```bash
   scripts/concurrency-check.sh KO   # [SYMBOL]; registers a throwaway user for the run
@@ -259,7 +311,7 @@ Interactive docs: **http://localhost:8080/swagger-ui.html** (log in, click **Aut
 | `GET` | `/api/me/transactions?page=&size=` | user | Transaction history, newest first | 200 | 400, 401 |
 | `GET` | `/api/instruments` | user | Instruments and current prices | 200 | 401 |
 | `PUT` | `/api/instruments/{symbol}/price` | ADMIN | Set price `{price}` (simulate market) | 200 | 400, 401, 403, 404 |
-| `POST` | `/api/me/ask` | user | Ask a question `{question}` → `{question, sql, rowCount, answer}` | 200 | 400, 401, 422 (unsafe SQL), 503 (LLM unavailable) |
+| `POST` | `/api/me/ask` | user | Ask a question `{question}` → `{question, sql, rowCount, truncated, answer}` | 200 | 400, 401, 422 (unsafe SQL, query failed, or result too large), 429 (ask budget, with `Retry-After`), 502 (unusable LLM answer), 503 (LLM unavailable) |
 | `GET` | `/actuator/health` | public | Liveness (`{"status":"UP"}`) | 200 | — |
 
 Paging: `page` defaults to 0, `size` defaults to 20 (1–100).
@@ -298,7 +350,12 @@ In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git
 
 ## Known limitations
 
-- **Plain `SET app.user_id = …` is not blocked by the database.** Any role can set a custom setting. It is blocked only by the validator (which rejects the `SET` keyword) and by the `SELECT * FROM (…)` wrapper, where a `SET` statement can't parse. (`set_config()` *is* revoked at the DB level.)
+- **`SET` is not blocked by the database.** Any role may run `SET app.user_id = …` or `SET statement_timeout = 0`, and the JDBC driver would run one stacked after another statement (measured: see *GenAI defense in depth*). Those statements are stopped only by the application:
+  - the validator rejects `;` and anything that isn't a `SELECT`;
+  - the executor refuses any `;`;
+  - a lone `SET` returns no rows and is undone by the always-rolled-back transaction, which `AskDatabaseGuardIT` checks.
+
+  `set_config()`, by contrast, *is* revoked at the database level. So user isolation for the ask feature depends on the database (role and views) **and** on these two application checks, not on the database alone. Likewise, the 5 s `statement_timeout` can only be lifted by a stacked `SET`, which both checks refuse, and the client-side JDBC timeout would still cancel the query.
 - **The migration role has `CREATEROLE`.** Migration V3 creates and alters the read-only role, and V3 can't be changed. On PG16 that attribute only reaches roles the migration role holds `ADMIN OPTION` on (just `foliotrack_readonly`), but it can still create new, privilege-less roles. The app never uses this login.
 - **`DB_READONLY_USER` must be `foliotrack_readonly`.** V3 hard-codes the name; the bootstrap script refuses anything else.
 - **A fresh database logs a V3 warning.** Flyway prints `no privileges could be revoked for "set_config"` while applying V3 as the migration role. It is expected and harmless: the bootstrap already did that REVOKE as the superuser.
@@ -306,13 +363,34 @@ In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git
 - **The Jenkinsfile is reference-only.** It has never been run. CI is GitHub Actions.
 - **No refresh tokens.** A session lasts at most 30 minutes, then the user logs in again. The dashboard keeps the token in memory, so a page reload logs you out.
 - **Logout is all-or-nothing.** It revokes every token of the account (all devices); logging out a single device would need a per-token denylist.
-- **Rate limits are per instance and reset on restart.** Behind a reverse proxy every client would share the proxy's IP until the proxy is configured as trusted.
+- **Rate limits are per instance and reset on restart.** This applies to the login/register limits and to the per-user ask budget. Several instances would each count separately (a shared store would be needed). Behind a reverse proxy, every client would share the proxy's IP for the auth limits until the proxy is configured as trusted.
 - **Registration reveals whether an email is taken** (409). Login does not. Hiding it would need email verification, which is out of scope.
-- **Gemini's free tier may use prompts for training.** Questions and query results (portfolio data) are sent to Google. Use demo data only.
+- **The ask feature sends portfolio data to an external LLM.** See [Privacy and the LLM](#privacy-and-the-llm).
 - **Idempotency keys never expire.** They live on the order row forever; a real system would allow reuse after a retention period.
 - **Snapshots are written inline.** A price change writes one row per holder in its own transaction: fine for this scale, a bottleneck with very many holders per instrument. Users that existed before U2 have no snapshots until their next event (no backfill by design).
 - **The cost-basis method is average cost.** No FIFO/LIFO lots, so realized P&L is not tax-lot accurate.
 - **Newman's transitive dependencies aren't lockfile-pinned.** `newman@6.2.3` is pinned, but its dependency tree is resolved at install time.
+
+## Privacy and the LLM
+
+These are limitations of the ask feature, not guarantees.
+
+- **What is sent to the LLM provider (Google Gemini):**
+  - the question as typed;
+  - the generated SQL;
+  - the result rows of that query, as JSON, in the second (summary) call.
+
+  The rows can include holdings, orders, transactions, cash and the account's name, depending on the question. At most 100 rows and 32 KB are sent per ask.
+- **What is never sent:** passwords or password hashes, email addresses, tokens, and other users' data. The views expose no email or password column, and the validator only allows the views' own columns.
+- **What the provider does with it:** the provider's terms decide whether prompts are stored or used to improve its models. Free tiers have generally allowed this. Check the provider's current terms before using real data. Once data is sent, this app can't guarantee it is deleted at the provider.
+- **Indirect prompt injection:** values from the result rows go into the summary call and could contain text written as instructions. Examples are the account name, instrument names, and rejection reasons.
+  - The risk is low: the data is the user's own (no other user's text can reach their prompt), and instrument names are set by the admin.
+  - The summary step has no tools and can't run anything; at worst it writes a misleading sentence. Its prompt says to treat rows as data, not instructions.
+- **Recommended mitigations:**
+  - use demo data only on a free tier;
+  - for real data, use a paid tier or an agreement with no training on, or retention of, your data;
+  - keep the result cap small;
+  - leave `LLM_API_KEY` unset to turn the feature off (the endpoint then returns `503`).
 
 ## More
 

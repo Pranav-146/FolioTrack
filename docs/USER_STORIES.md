@@ -67,11 +67,14 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 ### 7. Ask your portfolio
 **As an** investor, **I want** to ask questions about my portfolio in plain English, **so that** I get answers without writing queries. My data, and only my data, should be used.
 
-- `POST /api/me/ask` with `{question}` (1–500 chars) returns the generated SQL, the row count and a plain-English answer.
-- The LLM only sees the schema of the user-scoped views (`v_my_account`, `v_my_holdings`, `v_my_orders`, `v_my_transactions`). The prompt is a versioned resource file.
-- Generated SQL is validated before running: a single `SELECT`, no comments/semicolons, no write/DDL keywords or dangerous functions, and only allowlisted views. It is wrapped in `LIMIT 100`. Anything else returns `422` and is never executed.
-- Queries run on a separate read-only DB role, in a read-only transaction with `SET LOCAL app.user_id` and a 5 s statement timeout.
-- If the LLM is unreachable or not configured, the endpoint returns `503`.
+- `POST /api/me/ask` with `{question}` (1–500 chars, otherwise `400`) returns the generated SQL, the row count, a `truncated` flag and a plain-English answer. The user comes only from the token.
+- The LLM only sees the schema of the user-scoped views (`v_my_account`, `v_my_holdings`, `v_my_orders`, `v_my_transactions`) and the functions it may use. The prompt is a versioned resource file.
+- Generated SQL is checked against an allowlist before running. It must be a single plain `SELECT` with no comments or semicolons, and use only the four views, their columns, allowlisted functions, casts and clauses. Size limits apply. Anything else (unknown constructs included) returns `422` with a generic message and is never executed. It is wrapped in `LIMIT 101` so a cut-off result can be detected.
+- Queries run on a separate read-only DB role, in a read-only transaction that is always rolled back, with `SET LOCAL app.user_id`, a 5 s statement timeout and a 6 s client-side timeout. The executor itself refuses any `;`.
+- At most 100 rows and 32 KB of result data reach the LLM. Anything more is cut off, `truncated` is `true`, and the answer says it covers part of the data.
+- Each user may ask 10 times a minute and 100 times a day; beyond that, `429` with `Retry-After`.
+- If the LLM is unreachable, times out or refuses, the endpoint returns `503`. If it answers with nothing usable (malformed, empty or safety-blocked), it returns `502`. Neither leaks the provider's response.
+- Logs contain the user id, outcome, a SQL hash and timings, never the question, SQL, rows or keys.
 
 ### 8. Web dashboard
 **As an** investor, **I want** a simple web page, **so that** I can use the app without Postman.

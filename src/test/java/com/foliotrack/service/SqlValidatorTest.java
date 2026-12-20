@@ -223,6 +223,43 @@ class SqlValidatorTest {
                 .isInstanceOf(QueryRejectedException.class);
     }
 
+    // Other SQL dialects' syntax that JSqlParser understands but PostgreSQL either doesn't, or reads differently.
+    // None of it is needed for a portfolio question, so all of it is refused (each case hits a defensive check).
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "SELECT symbol FROM v_my_holdings GROUP BY GROUPING SETS ((symbol), ())",
+            "SELECT symbol FROM v_my_holdings GROUP BY symbol WITH ROLLUP",
+            "SELECT symbol FROM v_my_holdings LIMIT 1, 2",
+            "SELECT symbol FROM v_my_holdings LIMIT ALL",
+            "SELECT symbol FROM v_my_holdings LIMIT quantity",
+            "SELECT symbol FROM v_my_holdings OFFSET quantity",
+            "SELECT symbol FROM v_my_holdings OFFSET 5 ROWS",
+            "SELECT UNIQUE symbol FROM v_my_holdings",
+            "SELECT * EXCEPT (symbol) FROM v_my_holdings",
+            "SELECT symbol FROM v_my_holdings NATURAL JOIN v_my_orders",
+            "SELECT * FROM v_my_holdings h (a, b)",
+            "SELECT (1, 2) FROM v_my_account",
+            "SELECT ~quantity FROM v_my_holdings",
+            "SELECT * FROM v_my_holdings WHERE symbol LIKE BINARY 'A'",
+            "SELECT * FROM v_my_holdings WHERE symbol RLIKE 'A'",
+            "SELECT * FROM v_my_holdings WHERE symbol REGEXP 'A'",
+            "SELECT CAST(symbol AS varchar(20) CHARACTER SET utf8) FROM v_my_holdings",
+            "SELECT TRY_CAST(symbol AS text) FROM v_my_holdings",
+            "SELECT * FROM v_my_orders WHERE created_at > now() - INTERVAL quantity DAY",
+            "SELECT * FROM v_my_orders WHERE created_at > TIMESTAMP 'epoch(1)'",
+            "SELECT * FROM v_my_orders WHERE created_at > CURRENT_TIME",
+            "SELECT * FROM v_my_orders WHERE created_at > LOCALTIMESTAMP",
+            "SELECT sum(*) FROM v_my_holdings",
+            "SELECT count(h.*) FROM v_my_holdings h",
+            "SELECT x.h.symbol FROM v_my_holdings h",
+            "SELECT * FROM v_my_holdings WHERE symbol IN (SELECT symbol FROM v_my_orders UNION SELECT 'A')",
+            "SELECT * FROM v_my_holdings WHERE EXISTS (SELECT 1 UNION SELECT 2)",
+            "SELECT * FROM v_my_holdings WHERE (symbol, quantity) IN (('A', 1))",
+    })
+    void rejectsOtherDialectsAndUnusualForms(String sql) {
+        assertThatThrownBy(() -> validator.validateAndWrap(sql)).as(sql).isInstanceOf(QueryRejectedException.class);
+    }
+
     // ======================================================================================
     // Shape: one SELECT, nothing else
     // ======================================================================================

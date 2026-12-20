@@ -52,6 +52,9 @@ public class SecurityConfig {
     // The endpoints a caller uses to GET a token, so they must never require (or even look at) one
     private static final Set<String> TOKEN_ISSUING_PATHS = Set.of("/api/auth/login", "/api/auth/register");
 
+    // java:S4502 flags every csrf().disable(). Reviewed and intentional: see the CSRF comment below and
+    // SecurityConfigTest's no-Set-Cookie tests. Scoped to this one rule; revisit if auth ever uses cookies.
+    @SuppressWarnings("java:S4502")
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper,
                                                    UserRepository userRepository) throws Exception {

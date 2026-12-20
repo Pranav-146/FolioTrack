@@ -1,6 +1,6 @@
 # User stories
 
-Stories for the FolioTrack board, each matching what was built. Points use the Fibonacci scale (1, 2, 3, 5, 8). **Total: 42 points.**
+Stories for the FolioTrack board, each matching what was built. Points use the Fibonacci scale (1, 2, 3, 5, 8). **Total: 57 points.**
 
 | # | Story | Points |
 |---|---|---|
@@ -13,6 +13,9 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 | 7 | [Ask your portfolio](#7-ask-your-portfolio) | 8 |
 | 8 | [Web dashboard](#8-web-dashboard) | 5 |
 | 9 | [Accounts and secure access](#9-accounts-and-secure-access) | 8 |
+| 10 | [Exactly-once orders](#10-exactly-once-orders) | 5 |
+| 11 | [Exact cost basis and realized P&L](#11-exact-cost-basis-and-realized-pl) | 5 |
+| 12 | [Portfolio performance history](#12-portfolio-performance-history) | 5 |
 
 ---
 
@@ -20,7 +23,8 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 **As an** investor, **I want** to see my cash, holdings and unrealized P&L, **so that** I know what my portfolio is worth right now.
 
 - `GET /api/me/portfolio` returns my cash, plus one row per holding with quantity, average cost, current price, market value, cost basis and unrealized P&L.
-- It also returns totals for market value, cost basis, unrealized P&L and overall value (cash + market value).
+- It also returns totals for market value, cost basis, unrealized P&L, realized P&L (all my sales so far) and overall value (cash + market value).
+- All figures come from one consistent snapshot of the database, even while my orders or a price change commit.
 - All money is computed with `BigDecimal` and returned with 2 decimals.
 - Without a valid token it returns `401`. If my account no longer exists it returns `404`. Both use the standard error JSON.
 
@@ -28,7 +32,7 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 **As an** investor, **I want** to buy shares at the current price, **so that** I can open or add to a position.
 
 - `POST /api/me/orders` with `{symbol, side: "BUY", quantity}` executes at the instrument's current price.
-- On success: cash goes down by price × quantity, the holding is created or increased, and the average cost is recomputed as a weighted average. A `FILLED` order and a transaction are recorded.
+- On success: cash goes down by price × quantity, the holding is created or increased, and the exact amount paid is added to the holding's cost basis (average cost = cost basis / quantity). A `FILLED` order and a transaction are recorded.
 - If cash is insufficient, the order is stored as `REJECTED` with a reason, and nothing else changes.
 - Both outcomes return `201` (an order resource was created either way).
 - `quantity <= 0` or a missing field returns `400`. An unknown symbol returns `404`.
@@ -43,7 +47,7 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 ### 4. Safe concurrent orders
 **As an** investor, **I want** simultaneous orders to be processed safely, **so that** I can never spend more cash or sell more shares than I have.
 
-- An order runs in one `@Transactional` method. The user row is read with a pessimistic write lock (`SELECT … FOR UPDATE`), so concurrent orders for one user run one after another.
+- An order runs in one `@Transactional` method. It locks the instrument for share, then the user row with a pessimistic write lock (`SELECT … FOR UPDATE`), so concurrent orders for one user run one after another and can never deadlock with a price change.
 - If any step fails mid-order, nothing from that order is persisted.
 - Verified by `OrderServiceTest` (lock is used) and the manual scripts `scripts/concurrency-check.sh` (20 parallel BUYs, no overspend) and `scripts/rollback-check.sh` (forced failure, state unchanged).
 
@@ -92,3 +96,30 @@ Stories for the FolioTrack board, each matching what was built. Points use the F
 - Seeded demo users have no password and cannot log in.
 - An `ADMIN` is created at startup from `ADMIN_EMAIL`/`ADMIN_PASSWORD` if set and not already registered. An existing account is never promoted.
 - Swagger UI, the OpenAPI docs, `/actuator/health` and the auth endpoints are public.
+
+### 10. Exactly-once orders
+**As an** investor, **I want** a retried order request to never execute twice, **so that** a timeout or a double click can't buy or sell more than I meant to.
+
+- `POST /api/me/orders` requires an `Idempotency-Key` header: 1–64 characters of `A-Z a-z 0-9 . _ : -` (a UUID works). Missing, blank, too long or other characters → `400`.
+- Sending the same key with the same order again returns the original order: same status code, same body, nothing executed. A `REJECTED` order replays as `REJECTED`.
+- The same key with a different symbol, side or quantity → `422` with the standard error JSON. Keys are per user: two users can use the same key.
+- Ten simultaneous requests with one key create exactly one order (at most one transaction) and all get the identical response.
+- If an order fails mid-way and rolls back, its key is not kept, so retrying with that key executes the order.
+- The dashboard makes a new key for each submit.
+
+### 11. Exact cost basis and realized P&L
+**As an** investor, **I want** my cost basis and realized profit to be exact to the cent, **so that** gains and losses add up.
+
+- Each holding stores the exact money paid for it (`cost_basis`). Average cost is derived from it to 4 decimals and is always consistent with it (a database CHECK enforces this).
+- A partial sale releases cost basis in proportion to the shares sold, rounded half-up to cents; the remainder stays on the holding. A full sale releases everything, so a closed position leaves no residue.
+- Every filled SELL records its realized P&L (proceeds − released basis) and shows it in the order response. BUYs and rejected orders have none.
+- Existing data is converted by replaying every filled order in time order. The migration stops with a clear error if the history disagrees with the stored holdings or cash.
+- After every order, cash + total cost basis − total realized P&L equals the starting cash.
+
+### 12. Portfolio performance history
+**As an** investor, **I want** to see how my portfolio's value changed over time, **so that** I can chart my performance.
+
+- A snapshot (cash, market value, cost basis, realized P&L, total value) is recorded when I register, after each filled order, and when the price of an instrument I hold changes. Rejected orders, replays and unchanged prices record nothing, and a snapshot equal to my latest one is skipped.
+- History is real: nothing is backfilled for activity before this feature existed.
+- `GET /api/me/portfolio/history?from=&to=&limit=` returns points oldest to newest. Defaults: the last 30 days, 500 points; at most 2000. If the window holds more, the most recent points are returned with `truncated: true`.
+- `from` must be before `to`; a limit outside 1–2000 → `400`.

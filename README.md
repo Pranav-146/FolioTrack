@@ -13,8 +13,9 @@ More screenshots: [filled order](docs/screenshots/order-filled.png) · [rejected
 ## Features
 
 - **Accounts:** register, log in and log out with email and password (BCrypt). Stateless JWT (HS256, 30 min) in the `Authorization` header; logout revokes every token of the account. Login and registration are rate limited. Every user-scoped endpoint lives under `/api/me` and takes the user from the token, never from the request.
-- **Portfolio:** cash, holdings, market value, cost basis and unrealized P&L per holding and in total.
-- **Orders:** BUY/SELL market orders at the current price, with a weighted average cost. Orders that fail a business rule (not enough cash or shares) are stored as `REJECTED` with a reason.
+- **Portfolio:** cash, holdings, market value, exact cost basis and unrealized P&L per holding and in total, plus total realized P&L, read as one consistent snapshot.
+- **Performance history:** real portfolio snapshots (at registration, after each filled order, after each price change of a held instrument) served as a time series for a chart. Nothing backfilled.
+- **Orders:** BUY/SELL market orders at the current price. Exactly once per `Idempotency-Key`: a retried request returns the original order instead of trading again. Each SELL records its realized P&L. Orders that fail a business rule (not enough cash or shares) are stored as `REJECTED` with a reason.
 - **History:** paginated order and transaction history, newest first.
 - **Ask your portfolio:** a plain-English question goes to the LLM, which writes SQL. The SQL is validated and run read-only, scoped to your data, and the result comes back as a plain-English answer (Google Gemini).
 - **React dashboard:** login, portfolio table, order form and ask box (Vite, in [`frontend/`](frontend/)).
@@ -39,7 +40,7 @@ flowchart LR
     end
 
     subgraph PG["PostgreSQL 16 · Flyway"]
-        TBL[("tables<br/>users · instruments · holdings<br/>orders · transactions")]
+        TBL[("tables<br/>users · instruments · holdings<br/>orders · transactions · portfolio_snapshots")]
         VW[("v_my_* views<br/>security_barrier<br/>filter on app.user_id")]
     end
 
@@ -50,7 +51,7 @@ flowchart LR
     SEC --> API
     API --> ORD
     API --> ASK
-    ORD -- "app role · JPA<br/>SELECT … FOR UPDATE" --> TBL
+    ORD -- "app role · JPA<br/>instrument FOR SHARE → user FOR UPDATE" --> TBL
     ASK -- "1 question → SQL<br/>4 rows → answer" --> LLM
     ASK -- "2 validate" --> VAL
     ASK -- "3 run" --> RO
@@ -101,16 +102,70 @@ A superuser step, [`docker/initdb/10-foliotrack-roles.sh`](docker/initdb/10-foli
 
 *Why this shape: an experiment, not a guess.* [`PostgresPrivilegeExperimentIT`](src/test/java/com/foliotrack/integration/PostgresPrivilegeExperimentIT.java) runs the real V1–V3 on PostgreSQL 16 as weaker logins. Findings: a login with only `CREATEROLE` (with or without `CREATEDB`) can run all of V3, **except** `REVOKE EXECUTE ON FUNCTION pg_catalog.set_config FROM PUBLIC`, which doesn't fail: Postgres prints `WARNING: no privileges could be revoked for "set_config"` and moves on, so Flyway would record V3 as applied while every role could still call `set_config` (the function the ask feature's isolation depends on). Without `CREATEROLE`, or without `ADMIN OPTION` on the pre-created read-only role, V3 fails with `permission denied to alter role`. The REVOKE is per database. And Flyway itself calls `set_config('search_path', …)` when it connects, so the migration role must keep `EXECUTE` on it. Hence: a superuser does the REVOKE (and gives `set_config` back to the migration role only), and the migration role gets `CREATEROLE` plus `ADMIN OPTION` (without `INHERIT`/`SET`) on the read-only role. On PG16 `CREATEROLE` only lets it manage roles it holds `ADMIN OPTION` on. Alternatives considered: running Flyway as the superuser (simplest, but every migration then runs with unlimited power); a new migration to redo V3's REVOKE (impossible: it would run as the same non-superuser and hit the same silent no-op); editing V3 (forbidden: applied migrations are immutable).
 
-**Pessimistic locking for concurrent orders.** Every order first loads the user row with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`, see [`UserRepository`](src/main/java/com/foliotrack/repository/UserRepository.java)). Orders for the same user therefore run one at a time, and the cash and holdings checks can't go stale. It was chosen over optimistic `@Version` locking because many clicks on one account are exactly the case where optimistic locking fails and needs a retry loop. Orders for different users don't block each other. *Proof:* [`scripts/concurrency-check.sh`](scripts/concurrency-check.sh) fires 20 parallel BUYs that only 14 can afford. Result: 14 filled, 6 rejected, final cash exactly start − 14 × cost, no overspend.
+**Pessimistic locking for concurrent orders.** Every order locks the user row with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`, see [`UserRepository`](src/main/java/com/foliotrack/repository/UserRepository.java)). Orders for the same user therefore run one at a time, and the cash and holdings checks can't go stale. It was chosen over optimistic `@Version` locking because many clicks on one account are exactly the case where optimistic locking fails and needs a retry loop. Orders for different users don't block each other. *Proof:* [`scripts/concurrency-check.sh`](scripts/concurrency-check.sh) fires 20 parallel BUYs that only 14 can afford. Result: 14 filled, 6 rejected, final cash exactly start − 14 × cost, no overspend.
 
-**One `@Transactional` method per order, with rollback.** Debiting cash, upserting the holding, and saving the order and its transaction all happen in one transaction, so if any step fails nothing is saved. *Proof:* [`scripts/rollback-check.sh`](scripts/rollback-check.sh) installs a temporary trigger that makes the final `transactions` insert fail. The API returned 500, and the user's cash, holding and order count were unchanged.
+**One `@Transactional` method per order, with rollback.** Debiting cash, upserting the holding, saving the order (with its idempotency key) and its transaction, and the snapshot all happen in one transaction, so if any step fails nothing is saved. *Proof:* [`scripts/rollback-check.sh`](scripts/rollback-check.sh) installs a temporary trigger that makes the `transactions` insert fail. The API returned 500, and the user's cash, holding and order count were unchanged. Retrying with the same key after the trigger is gone then filled the order once.
 
-**BigDecimal end to end.** Money is `NUMERIC(15,2)` / `NUMERIC(12,2)` in Postgres and `BigDecimal` in Java (average cost rounded `HALF_UP` to 2 dp), and never a `double`. The frontend does **no money math**. It only formats values the backend has already computed ([`format.js`](frontend/src/format.js)), because JavaScript numbers are binary floats.
+**BigDecimal end to end.** Money is `NUMERIC(15,2)` / `NUMERIC(12,2)` in Postgres and `BigDecimal` in Java, and never a `double`. Every rounding is an explicit `HALF_UP` at a stated scale (cents for money, 4 dp for the derived average cost). The frontend does **no money math**. It only formats values the backend has already computed ([`format.js`](frontend/src/format.js)), because JavaScript numbers are binary floats.
+
+**Idempotent orders: the key is checked under the user lock.** `POST /api/me/orders` requires an `Idempotency-Key` header (1–64 of `A-Z a-z 0-9 . _ : -`; missing or malformed → 400). V6 stores it on the order with a `request_hash` (SHA-256 of the normalized `SYMBOL|SIDE|quantity`) under `UNIQUE (user_id, idempotency_key)`. [`OrderService`](src/main/java/com/foliotrack/service/OrderService.java) runs, in one transaction:
+
+1. lock the instrument (`FOR SHARE`), then the user row (`FOR UPDATE`);
+2. look up `(user, key)`. If it was seen with the same hash, return that order unchanged (same status, same body, `REJECTED` included). With a different hash, return **422** with the standard error JSON;
+3. only then validate funds and move money; the order row, carrying the key, commits with it.
+
+Because the lookup happens *after* the lock, a concurrent duplicate waits for the first request to commit and then finds its order: ten simultaneous requests with one key produce one order and ten identical responses. Because the key is written in the same transaction as the money, a request that fails mid-way leaves no key, and the retry executes normally. *Mutation check:* moving the lookup above the lock makes `OrderIdempotencyIT` fail (losers hit the unique constraint and get 409) in 3 of 3 runs. Alternatives: a separate idempotency table with a "pending" state (needed when the work spans services; here one transaction covers it), or keys in Redis (new infrastructure, and not atomic with the order). 422 rather than 409 follows the IETF `Idempotency-Key` draft: the request is well-formed but reuses a key for different content. Order `createdAt` is truncated to microseconds in Java, so the replayed body is byte-identical to the first response even though Postgres stores microseconds. Keys don't expire; that is fine for a demo but would need a retention job at scale.
+
+**Exact cost basis, derived average cost, realized P&L.** Before U2 a holding stored only `avg_cost` at 2 dp, so 3 shares bought for 10.00 had a "cost basis" of 3 × 3.33 = 9.99. Now `holdings.cost_basis` (`NUMERIC(15,2)`) is the money actually paid and the source of truth ([`Holding`](src/main/java/com/foliotrack/domain/Holding.java)):
+
+| Event | Rule |
+|---|---|
+| BUY | `basis += price × qty` (exact) |
+| Partial SELL | `released = basis × sold / held`, HALF_UP to cents; `basis −= released` |
+| Full SELL | `released = basis` (a closed position leaves no residue) |
+| Realized P&L | `price × sold − released`, stored on the FILLED SELL (`orders.realized_pnl`; NULL for BUYs and rejections, enforced by a CHECK) |
+
+`avg_cost` stays for display but is derived: `NUMERIC(16,4)` = `cost_basis / quantity` HALF_UP to 4 dp, assigned in exactly one private method, and enforced by a database CHECK (`avg_cost = half_up_div(cost_basis, quantity, 4)`), so the two can never disagree. Every cent is conserved: `released + remaining = original basis` on every sale, so `cash + Σ cost_basis − Σ realized_pnl` always equals the starting cash. [`CostBasisPropertyTest`](src/test/java/com/foliotrack/domain/CostBasisPropertyTest.java) checks this on 2,000 random sequences (fixed seed), and [`PortfolioConsistencyIT`](src/test/java/com/foliotrack/integration/PortfolioConsistencyIT.java) checks it on live concurrent reads. The basis also stays ≥ 0.01 per share, because a proportional release never takes more than the sold shares' share of it, so `CHECK (cost_basis > 0)` can't reject a legitimate order. Alternatives: FIFO/LIFO lots (more precise for tax, but a lots table and more rules than this spec needs), or average cost only (the old behaviour, loses cents).
+
+**History reconstruction, not estimation.** Migration V7 computes `cost_basis` and `realized_pnl` for existing data by replaying every FILLED order per (user, instrument) in `(created_at, id)` order with the same rules, never from the rounded `avg_cost × quantity`. It does the HALF_UP division in exact integer arithmetic (`half_up_div`), because PostgreSQL's numeric division rounds to an internal scale first. Then it **verifies** the result: replayed quantity must equal `holdings.quantity`, no sale may exceed the shares held at that point, and every FILLED order must have exactly one transaction of the right type and amount, with none for REJECTED ones. Any mismatch raises an exception naming the user, instrument and order, and the whole migration rolls back. [`CostBasisMigrationIT`](src/test/java/com/foliotrack/integration/CostBasisMigrationIT.java) builds a V5 database with realistic history (partial sales, re-buys after a full sale, same-timestamp orders, 33.33 prices), migrates it, and compares every value with an independent BigDecimal oracle. It also checks that corrupted data stops the migration. *Mutation check:* using truncation instead of HALF_UP in V7 fails the oracle test (`3.33` vs `3.34`).
+
+**Consistent portfolio reads: REPEATABLE READ.** `GET /api/me/portfolio` runs several queries (user, holdings, realized total). Under the default READ COMMITTED each statement sees the latest commit, so an order committing between two of them could produce a response with the new cash but the old holdings. The read now runs in one `@Transactional(readOnly = true, isolation = REPEATABLE_READ)`, so every statement sees the same snapshot. It takes no locks and never blocks writers (MVCC), and a read-only transaction can't hit a serialization failure. The alternative, locking the user row for reads, would queue every page view behind orders. *Mutation check:* removing the isolation level makes `PortfolioConsistencyIT` (4 writers × 40 orders against 4 reader loops) find mixed reads in 3 of 3 runs.
+
+**Portfolio snapshots, and why there is no backfill.** [`portfolio_snapshots`](src/main/resources/db/migration/V8__portfolio_snapshots.sql) gets one row (cash, market value, cost basis, realized P&L, total value) in the same transaction as each event that changes a user's value: registration, every FILLED order (not REJECTED ones, not replays), and every price change, once per user holding that instrument. A single set-based `INSERT … SELECT` computes the values in SQL ([`PortfolioSnapshotRepository`](src/main/java/com/foliotrack/repository/PortfolioSnapshotRepository.java)) and skips any user whose values equal their latest snapshot; an unchanged price writes nothing at all. There is no backfill: past prices were never stored, so any earlier point would be invented, and the chart starts at the user's first event after this release. `GET /api/me/portfolio/history` returns the most recent `limit` points of the window (default the last 30 days, 500 points, max 2000) oldest first, with `truncated: true` when the window held more. *Cost:* one extra insert per filled order; a price change costs O(holders): it locks and snapshots every holder, served by the new `holdings(instrument_id)` index. With thousands of holders per instrument that write would be the bottleneck, and snapshots would move to a periodic job or a queue (out of scope).
+
+**Lock order: why price changes and orders can't deadlock.** Every transaction that locks more than one row takes them in one global order: **the instrument first, then users in ascending id.**
+
+| Operation | Locks, in order |
+|---|---|
+| Order | instrument `FOR SHARE` → its user `FOR UPDATE` |
+| Price change | instrument `FOR NO KEY UPDATE` → every holder `FOR UPDATE ORDER BY id` → update the price → insert snapshots |
+| Registration, logout, reads | at most one row each, or none |
+
+A deadlock needs a cycle: A holds X and waits for Y while B holds Y and waits for X. Here no transaction ever waits for an instrument while holding a user (instruments always come first), and users are always taken in ascending id order, so no cycle can form. Each lock has a reason:
+
+- The order's `FOR SHARE` on the instrument lets orders on one instrument run in parallel, but makes a price change wait for in-flight orders and vice versa. Without it, an order could create a new holding just after the price change chose its holders, and that user would get no snapshot at the new price.
+- `FOR NO KEY UPDATE` instead of `FOR UPDATE` doesn't conflict with the foreign-key `KEY SHARE` locks that inserting orders and holdings take.
+
+[`PortfolioSnapshotIT`](src/test/java/com/foliotrack/integration/PortfolioSnapshotIT.java) runs concurrent price changes and orders on shared users and instruments 5 times (no deadlock, no lost snapshot, the latest snapshot equals the portfolio). It also has a deterministic test that holds an order open with an advisory lock and proves the price change waits for it. *Mutation check:* dropping the instrument `FOR SHARE` fails that test. The random test alone did not catch it, which is why the deterministic test exists.
+
+**Query plans.** [`QueryPlanIT`](src/test/java/com/foliotrack/integration/QueryPlanIT.java) seeds 50,000 orders, 50,000 snapshots and 2,005 holdings, runs `VACUUM ANALYZE` and `EXPLAIN (ANALYZE, BUFFERS)` on every hot query, fails if one stops using its index, and writes the plans to `target/query-plans/phase2-explain.txt`. Summary (PostgreSQL 16, local Docker):
+
+| Query | Plan | Time |
+|---|---|---|
+| Order history page | Index Scan `idx_orders_user_created` + Incremental Sort (tie-break on id within one timestamp only) | 0.21 ms |
+| Snapshot history window (`LIMIT 501` of ~18k rows) | Index Scan `idx_portfolio_snapshots_user_taken`, no sort | 0.19 ms |
+| Latest snapshot (dedup check) | Index Scan `idx_portfolio_snapshots_user_taken`, `LIMIT 1` | 0.09 ms |
+| Total realized P&L | Index Only Scan `idx_orders_user_realized_pnl` (partial, `INCLUDE realized_pnl`), 0 heap fetches | 1.08 ms (7,143 rows) |
+| Idempotency lookup | Index Scan `orders_user_idempotency_key_unique` | 0.10 ms |
+| Price change: lock holders | Index Scan `idx_holdings_instrument` | 0.24 ms |
+| V7 replay (one-off) | Seq Scan + HashAggregate for the position list; per position, Bitmap Scan on the `user_id`-leading unique index + Sort | 9.0 ms + 4.9 ms per position |
+
+V1's order-history index was kept (the incremental sort touches only the 20-odd rows on the page). The replay runs once at migration time, so it gets no index of its own.
 
 **A rejected order returns `201`.** A BUY you can't afford still creates and stores an order resource, with `status: REJECTED` and a reason. That is a business outcome, not a client error. `4xx` is reserved for bad input (`400`) and unknown users or symbols (`404`).
 
 **GenAI defense in depth.** The LLM writes SQL, so every layer assumes the one before it can fail:
-1. **Prompt:** a versioned template ([`ask-sql-v1.txt`](src/main/resources/prompts/ask-sql-v1.txt)) shows the LLM only the user-scoped views, with few-shot examples.
+1. **Prompt:** a versioned template ([`ask-sql-v2.txt`](src/main/resources/prompts/ask-sql-v2.txt); v1 is kept for reference) shows the LLM only the user-scoped views, with few-shot examples. V9 recreated the views with the new `realized_pnl` columns, keeping `security_barrier`, the `app.user_id` filter and the read-only grants (a dropped view loses its grants, so they are re-granted in the same migration and tested).
 2. **Validator:** [`SqlValidator`](src/main/java/com/foliotrack/service/SqlValidator.java) allows only a single `SELECT`, with no `;`, `--` or `/*`. It blocks write/DDL keywords plus `SET` and `INTO`, and blocks functions such as `set_config` and `pg_*`. JSqlParser must parse the query and find only allowlisted views. The query is then wrapped as `SELECT * FROM (<query>) q LIMIT 100`. A query that fails these checks returns `422` and never runs.
 3. **Database:** the query runs on a separate `foliotrack_readonly` role ([V3 migration](src/main/resources/db/migration/V3__ask_views_and_readonly_role.sql)).
    - The role has `SELECT` on the `v_my_*` views only. The views are `security_barrier` and filter on `current_setting('app.user_id')`.
@@ -131,18 +186,18 @@ A superuser step, [`docker/initdb/10-foliotrack-roles.sh`](docker/initdb/10-foli
 
 | What | Result |
 |---|---|
-| Unit + controller tests (surefire, `*Test`, no DB) | **261 tests**, 0 failures |
-| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **34 tests**, 0 failures |
-| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **98.4 %** instruction (3227/3280), **97.9 %** line (684/699), **92.0 %** branch (127/138) |
-| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **93.8 %** instruction (3077/3280), **91.7 %** line (641/699), **88.4 %** branch (122/138) |
+| Unit + controller tests (surefire, `*Test`, no DB) | **311 tests**, 0 failures |
+| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **60 tests**, 0 failures |
+| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **98.4 %** instruction (3742/3804), **97.8 %** line (788/806), **93.6 %** branch (161/172) |
+| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **94.3 %** instruction (3589/3804), **92.2 %** line (743/806), **90.7 %** branch (156/172) |
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |
-| Postman collection via Newman (in CI against docker compose) | **40 requests, 149 assertions**, 0 failures |
+| Postman collection via Newman (in CI against docker compose) | **48 requests, 183 assertions**, 0 failures (also run on a fresh volume and on an upgraded V1–V5 volume) |
 
 - **Service tests were written first** for order execution: buy, sell, insufficient cash or holdings, average cost, unknown symbol, invalid quantity. Repositories and the LLM client are mocked with Mockito.
 - **Security tests** ([`SecurityConfigTest`](src/test/java/com/foliotrack/web/SecurityConfigTest.java)) send real signed tokens through the real filter chain: missing, malformed, tampered, expired, wrong-key, wrong-issuer, wrong-audience, no-audience, no-`exp`, no-version and `alg: none` tokens all get 401, as do a token used after logout, a token for a deleted account and a signed token whose role claim says ADMIN for a USER. A USER gets 403 on the price update and an ADMIN gets 200. No response sets a cookie. Controller tests prove the user id comes only from the token.
-- **Integration tests** ([`src/test/java/com/foliotrack/integration`](src/test/java/com/foliotrack/integration)) run the whole app on a random port against one shared PostgreSQL 16 container that is set up exactly like a fresh compose volume (bootstrap script, Flyway as the migration role, app as the runtime role). They cover register/login, the `lower(email)` index and the normalized-email CHECK, 8 concurrent registrations of one email (exactly one wins, the rest get 409), logout revoking every token, a role changed in the database applying on the next request, cross-user isolation on portfolio, orders, transactions and ask, USER 403 / ADMIN 200 on the price update, an idempotent admin bootstrap, the privilege model of every login, and the app refusing to start as the migration or superuser login. [`ExistingDatabaseUpgradeIT`](src/test/java/com/foliotrack/integration/ExistingDatabaseUpgradeIT.java) rebuilds an old-style database (V1–V5 applied by the superuser, with data), runs the upgrade twice, and checks data and Flyway history are byte-for-byte unchanged before booting the app on it. Each test class deletes the users it created; none relies on the seeded users.
+- **Integration tests** ([`src/test/java/com/foliotrack/integration`](src/test/java/com/foliotrack/integration)) run the whole app on a random port against one shared PostgreSQL 16 container that is set up exactly like a fresh compose volume (bootstrap script, Flyway as the migration role, app as the runtime role). They cover register/login, the `lower(email)` index and the normalized-email CHECK, 8 concurrent registrations of one email (exactly one wins, the rest get 409), logout revoking every token, a role changed in the database applying on the next request, cross-user isolation on portfolio, orders, transactions and ask, USER 403 / ADMIN 200 on the price update, an idempotent admin bootstrap, the privilege model of every login, and the app refusing to start as the migration or superuser login. [`ExistingDatabaseUpgradeIT`](src/test/java/com/foliotrack/integration/ExistingDatabaseUpgradeIT.java) rebuilds an old-style database (V1–V5 applied by the superuser, with data), runs the upgrade twice, and checks data and Flyway history are byte-for-byte unchanged before booting the app on it. Phase U2 adds [`OrderIdempotencyIT`](src/test/java/com/foliotrack/integration/OrderIdempotencyIT.java) (10 parallel same-key requests → one order and identical responses, replay, REJECTED replay, 422 conflict, per-user keys, a forced mid-order failure that leaves no key and a retry that succeeds), `CostBasisMigrationIT` (V5 history vs an independent oracle, and a mismatch that stops the migration), `PortfolioConsistencyIT` (the cash/basis/realized invariant under concurrent orders and readers), `PortfolioSnapshotIT` (counts, no duplicates, snapshot = portfolio, repeated concurrent price changes and orders with no deadlock, a deterministic lock-order test, history window and truncation) and `QueryPlanIT`. Each test class deletes the users it created; none relies on the seeded users.
 - **Rate limiter tests** ([`RateLimiterTest`](src/test/java/com/foliotrack/security/RateLimiterTest.java), [`AuthRateLimiterTest`](src/test/java/com/foliotrack/security/AuthRateLimiterTest.java)) drive a movable clock, so window resets and `Retry-After` values are exact without sleeping.
 - **`SqlValidator` tests** cover allowed queries plus injection attempts: stacked statements, comments, forbidden keywords and functions, Unicode-escaped identifiers, and non-allowlisted tables.
 - **Manual checks** run against a local dev stack, not in CI, and both pass. They need bash (Git Bash on Windows) and the running `docker compose` stack. Both change the dev data, so don't run them anywhere else.
@@ -182,7 +237,8 @@ Interactive docs: **http://localhost:8080/swagger-ui.html** (log in, click **Aut
 | `POST` | `/api/auth/login` | public | `{email, password}` → same as register | 200 | 400, 401, 429 |
 | `POST` | `/api/auth/logout` | user | Revoke all of the caller's tokens | 204 | 401 |
 | `GET` | `/api/me/portfolio` | user | Cash, holdings, P&L, totals | 200 | 401, 404 |
-| `POST` | `/api/me/orders` | user | Market order `{symbol, side, quantity}` | 201 (`FILLED` or `REJECTED`) | 400, 401, 404 |
+| `GET` | `/api/me/portfolio/history?from=&to=&limit=` | user | Snapshots oldest → newest (default last 30 days, limit 500, max 2000) → `{from, to, truncated, points}` | 200 | 400, 401 |
+| `POST` | `/api/me/orders` | user | Market order `{symbol, side, quantity}`, header `Idempotency-Key` required; a SELL returns `realizedPnl` | 201 (`FILLED` or `REJECTED`; a replay returns the original) | 400, 401, 404, 422 (key reused with a different order) |
 | `GET` | `/api/me/orders?page=&size=` | user | Order history, newest first | 200 | 400, 401 |
 | `GET` | `/api/me/transactions?page=&size=` | user | Transaction history, newest first | 200 | 400, 401 |
 | `GET` | `/api/instruments` | user | Instruments and current prices | 200 | 401 |
@@ -237,6 +293,9 @@ In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git
 - **Rate limits are per instance and reset on restart.** Behind a reverse proxy every client would share the proxy's IP until the proxy is configured as trusted.
 - **Registration reveals whether an email is taken** (409). Login does not. Hiding it would need email verification, which is out of scope.
 - **Gemini's free tier may use prompts for training.** Questions and query results (portfolio data) are sent to Google. Use demo data only.
+- **Idempotency keys never expire.** They live on the order row forever; a real system would allow reuse after a retention period.
+- **Snapshots are written inline.** A price change writes one row per holder in its own transaction: fine for this scale, a bottleneck with very many holders per instrument. Users that existed before U2 have no snapshots until their next event (no backfill by design).
+- **The cost-basis method is average cost.** No FIFO/LIFO lots, so realized P&L is not tax-lot accurate.
 - **Newman's transitive dependencies aren't lockfile-pinned.** `newman@6.2.3` is pinned, but its dependency tree is resolved at install time.
 
 ## More

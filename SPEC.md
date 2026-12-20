@@ -168,4 +168,13 @@ Each phase is delivered on its own branch with the same phase summary as above.
 - The frontend keeps working at every phase. Minimal auth UI in U1; the full redesign only in U5.
 - No pushing, merging or deploying without explicit approval.
 
-- **Phases U2 to U7** are added here as they are approved.
+- **Phase U2: Financial correctness.** Migrations V6-V9.
+  - Idempotency: `Idempotency-Key` is required on order placement, stored with a request hash and `UNIQUE(user_id, key)`. It is checked after the user row lock. A replay returns the original order; a different payload gets 422.
+  - Cost basis: an exact `holdings.cost_basis`, reconstructed by replaying history (with verification). `avg_cost` is derived, `NUMERIC(16,4)` with a CHECK.
+  - Realized P&L: `orders.realized_pnl` on FILLED SELLs, and a total in the portfolio.
+  - The portfolio is read in one REPEATABLE READ read-only transaction.
+  - Portfolio snapshots and `GET /api/me/portfolio/history` (from/to; default 500 points, max 2000; most recent N, oldest first, with a `truncated` flag).
+  - A global lock order: instrument, then users by ascending id.
+  - Extra CHECKs and indexes, with EXPLAIN evidence.
+  - Recreated `v_my_*` views and `ask-sql-v2.txt`.
+- **Phases U3 to U7** are added here as they are approved.

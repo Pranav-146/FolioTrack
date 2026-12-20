@@ -52,7 +52,7 @@ public class AskService {
     // Prompts live in versioned resource files: a prompt change is a reviewed diff, and v2 can sit beside v1
     public AskService(LlmClient llmClient, SqlValidator sqlValidator, ReadOnlyQueryExecutor queryExecutor,
                       UserRepository userRepository, ObjectMapper objectMapper,
-                      @Value("classpath:prompts/ask-sql-v1.txt") Resource sqlPrompt,
+                      @Value("classpath:prompts/ask-sql-v2.txt") Resource sqlPrompt,
                       @Value("classpath:prompts/ask-answer-v1.txt") Resource answerPrompt) {
         this.llmClient = llmClient;
         this.sqlValidator = sqlValidator;

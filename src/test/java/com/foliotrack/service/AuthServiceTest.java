@@ -8,6 +8,7 @@ import com.foliotrack.dto.RegisterRequest;
 import com.foliotrack.exception.EmailAlreadyRegisteredException;
 import com.foliotrack.exception.InvalidCredentialsException;
 import com.foliotrack.exception.InvalidPasswordException;
+import com.foliotrack.repository.PortfolioSnapshotRepository;
 import com.foliotrack.repository.UserRepository;
 import com.foliotrack.security.TokenService;
 import com.foliotrack.service.AuthService.AdminBootstrapResult;
@@ -24,11 +25,14 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -48,13 +52,16 @@ class AuthServiceTest {
     @Mock
     private TokenService tokenService;
 
+    @Mock
+    private PortfolioSnapshotRepository snapshotRepository;
+
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
 
     private AuthService authService;
 
     @BeforeEach
     void setUp() {
-        authService = new AuthService(userRepository, passwordEncoder, tokenService);
+        authService = new AuthService(userRepository, passwordEncoder, tokenService, snapshotRepository);
     }
 
     // ---------- register ----------
@@ -93,6 +100,20 @@ class AuthServiceTest {
                 new AuthResponse.UserInfo(7L, "Dana Lee", "dana@example.com", Role.USER));
     }
 
+    // The chart starts at registration: the opening balance is the first snapshot, written in the same transaction
+    // as the user row (so a user never exists without it), after the insert that assigns the id
+    @Test
+    void registerRecordsTheInitialSnapshotForTheNewUser() {
+        givenSaveAssignsId(7L);
+        givenTokenIssued();
+
+        authService.register(new RegisterRequest("Dana", "dana@example.com", PASSWORD));
+
+        var order = inOrder(userRepository, snapshotRepository);
+        order.verify(userRepository).save(any(User.class));
+        order.verify(snapshotRepository).recordFor(List.of(7L));
+    }
+
     // Emails are compared case-insensitively, so DANA@example.com counts as already registered
     @Test
     void registerWithExistingEmailInAnyCaseThrowsAndSavesNothing() {
@@ -102,7 +123,7 @@ class AuthServiceTest {
                 .isInstanceOf(EmailAlreadyRegisteredException.class);
 
         verify(userRepository, never()).save(any());
-        verifyNoInteractions(tokenService);
+        verifyNoInteractions(tokenService, snapshotRepository);
     }
 
     // The same address typed with different case and surrounding spaces is ONE account: both normalize to a@x.com
@@ -223,6 +244,8 @@ class AuthServiceTest {
         AdminBootstrapResult result = authService.bootstrapAdmin(" Admin@Example.com ", "admin-password-123");
 
         assertThat(result).isEqualTo(AdminBootstrapResult.CREATED);
+        // An operator account, not a trader: no portfolio history
+        verify(snapshotRepository, never()).recordFor(anyList());
         ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(saved.capture());
         User admin = saved.getValue();

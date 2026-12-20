@@ -57,7 +57,7 @@ class AskServiceTest {
     @BeforeEach
     void setUp() {
         askService = new AskService(llmClient, new SqlValidator(), queryExecutor, userRepository, new ObjectMapper(),
-                new ClassPathResource("prompts/ask-sql-v1.txt"), new ClassPathResource("prompts/ask-answer-v1.txt"));
+                new ClassPathResource("prompts/ask-sql-v2.txt"), new ClassPathResource("prompts/ask-answer-v1.txt"));
     }
 
     @Test

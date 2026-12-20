@@ -11,10 +11,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
-import org.hibernate.annotations.CreationTimestamp;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 // Named TradeOrder, not Order: ORDER is a reserved word in SQL and JPQL ("ORDER BY")
 @Entity
@@ -51,7 +51,21 @@ public class TradeOrder {
     @Column(name = "rejection_reason")
     private String rejectionReason;
 
-    @CreationTimestamp
+    // The client's Idempotency-Key and a SHA-256 of the request it came with (V6). NULL on orders placed before keys
+    // existed. A retry with the same key gets this order back instead of a second one (see OrderService).
+    @Column(name = "idempotency_key", length = 64, updatable = false)
+    private String idempotencyKey;
+
+    @Column(name = "request_hash", length = 64, updatable = false)
+    private String requestHash;
+
+    // Proceeds minus released cost basis, set on FILLED SELL orders only (V7 CHECKs this)
+    @Column(name = "realized_pnl", precision = 15, scale = 2, updatable = false)
+    private BigDecimal realizedPnl;
+
+    // Set in the constructor, truncated to microseconds: TIMESTAMPTZ stores microseconds, so the value read back
+    // later (e.g. by an idempotent replay) is exactly the one the first response showed. @CreationTimestamp would
+    // keep the JVM clock's nanoseconds in the first response only, and the two bodies would differ.
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -67,6 +81,16 @@ public class TradeOrder {
         this.priceAtExecution = priceAtExecution;
         this.status = status;
         this.rejectionReason = rejectionReason;
+        this.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+    }
+
+    public TradeOrder(User user, Instrument instrument, OrderSide side, int quantity, BigDecimal priceAtExecution,
+                      OrderStatus status, String rejectionReason, String idempotencyKey, String requestHash,
+                      BigDecimal realizedPnl) {
+        this(user, instrument, side, quantity, priceAtExecution, status, rejectionReason);
+        this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
+        this.realizedPnl = realizedPnl;
     }
 
     public Long getId() {
@@ -99,6 +123,18 @@ public class TradeOrder {
 
     public String getRejectionReason() {
         return rejectionReason;
+    }
+
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
+    }
+
+    public BigDecimal getRealizedPnl() {
+        return realizedPnl;
     }
 
     public Instant getCreatedAt() {

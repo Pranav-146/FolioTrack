@@ -3,9 +3,11 @@ package com.foliotrack.web;
 import com.foliotrack.dto.ApiError;
 import com.foliotrack.dto.ApiError.FieldViolation;
 import com.foliotrack.exception.EmailAlreadyRegisteredException;
+import com.foliotrack.exception.IdempotencyKeyConflictException;
 import com.foliotrack.exception.InvalidCredentialsException;
 import com.foliotrack.exception.InvalidOrderException;
 import com.foliotrack.exception.InvalidPasswordException;
+import com.foliotrack.exception.InvalidRequestException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
 import com.foliotrack.exception.QueryRejectedException;
@@ -46,6 +48,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(InvalidOrderException.class)
     public ResponseEntity<Object> handleInvalidOrder(InvalidOrderException ex, WebRequest request) {
         return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
+    }
+
+    @ExceptionHandler(InvalidRequestException.class)
+    public ResponseEntity<Object> handleInvalidRequest(InvalidRequestException ex, WebRequest request) {
+        return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request, List.of());
+    }
+
+    // The Idempotency-Key names a different order. 422, not 409: nothing is in conflict with the current state of a
+    // resource; the request itself is unprocessable as sent (the IETF Idempotency-Key draft uses 422 for this too).
+    @ExceptionHandler(IdempotencyKeyConflictException.class)
+    public ResponseEntity<Object> handleIdempotencyKeyConflict(IdempotencyKeyConflictException ex, WebRequest request) {
+        return build(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage(), request, List.of());
     }
 
     // Failed login. The exception's message is the same for every cause, so it can be returned as-is.

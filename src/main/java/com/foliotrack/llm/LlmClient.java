@@ -7,7 +7,9 @@ public interface LlmClient {
     /**
      * Sends one prompt and returns the model's text reply.
      *
-     * @throws com.foliotrack.exception.LlmUnavailableException if the provider can't be reached or gives no answer
+     * @throws com.foliotrack.exception.LlmUnavailableException if the provider can't be reached, times out or refuses
+     * @throws com.foliotrack.exception.LlmBadResponseException if it answers with nothing usable (malformed, empty,
+     *                                                          or blocked by its safety filters)
      */
     String complete(String systemPrompt, String userMessage);
 }

@@ -27,11 +27,6 @@ spring:
       readonly_password: ${DB_READONLY_PASSWORD}
       # afterMigrate.sql keeps this role away from flyway_schema_history
       app_user: ${DB_APP_USER}
-  http:
-    client:
-      # Applied to the auto-configured RestClient.Builder the LLM client uses, so a slow LLM can't hang a request
-      connect-timeout: 5s
-      read-timeout: 30s
 
 foliotrack:
   jwt:
@@ -68,6 +63,9 @@ foliotrack:
     api-key: ${LLM_API_KEY:}
     model: ${LLM_MODEL:gemini-3.6-flash}
     base-url: ${LLM_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+    # Per call. A slow or unreachable provider can't hang a request: see GeminiLlmClient for the retry rules.
+    connect-timeout: 5s
+    read-timeout: 30s
 
 # Only the health endpoint is exposed over HTTP, and without details (DB status etc.), since it is public
 management:

@@ -89,10 +89,7 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
     }
 
     private void buy(TestUser user, String symbol, int quantity) {
-        ResponseEntity<String> order = post("/api/me/orders", user.token(),
-                Map.of("symbol", symbol, "side", "BUY", "quantity", quantity));
-        assertThat(order.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(json(order).get("status").asText()).isEqualTo("FILLED");
+        filled(placeOrder(user, symbol, "BUY", quantity));
     }
 
     private static List<String> symbols(JsonNode array) {

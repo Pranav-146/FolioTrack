@@ -119,6 +119,40 @@ final class PrivilegeChecks {
         }
     }
 
+    // What V6..V9 added keeps the role model: the read-only role reads the views (the recreated v_my_holdings
+    // included, with its new columns) and still no table, the new snapshot table included; the runtime role can write
+    // snapshots (default privileges, no explicit GRANT) but not change them structurally; the views keep
+    // security_barrier.
+    static void assertPhase2ObjectsKeepTheRoleModel(PostgreSQLContainer<?> db) throws SQLException {
+        try (Connection c = DriverManager.getConnection(db.getJdbcUrl(), READONLY_USER, READONLY_PASSWORD);
+             Statement s = c.createStatement()) {
+            s.execute("SELECT symbol, quantity, avg_cost, cost_basis, unrealized_pnl FROM v_my_holdings");
+            s.execute("SELECT order_id, realized_pnl FROM v_my_orders");
+            s.execute("SELECT cash_balance, realized_pnl_total FROM v_my_account");
+            s.execute("SELECT count(*) FROM v_my_transactions");
+            assertDenied(c, "SELECT * FROM holdings", DENIED);
+            assertDenied(c, "SELECT * FROM portfolio_snapshots", DENIED);
+        }
+        try (Connection c = DriverManager.getConnection(db.getJdbcUrl(), APP_USER, APP_PASSWORD)) {
+            c.setAutoCommit(false);
+            try (Statement s = c.createStatement()) {
+                // Needs INSERT on the table and USAGE on its identity sequence; rolled back below
+                s.execute("INSERT INTO portfolio_snapshots (user_id, taken_at, cash, market_value, cost_basis, "
+                        + "realized_pnl, total_value) SELECT id, now(), 1.00, 0, 0, 0, 1.00 FROM users LIMIT 1");
+                s.execute("SELECT count(*) FROM portfolio_snapshots");
+            }
+            c.rollback();
+            c.setAutoCommit(true);
+            assertDenied(c, "DROP TABLE portfolio_snapshots", DENIED);
+            assertDenied(c, "ALTER TABLE holdings DROP CONSTRAINT holdings_avg_cost_derived_check", DENIED);
+            assertDenied(c, "DROP FUNCTION half_up_div(numeric, numeric, integer)", DENIED);
+        }
+        JdbcTemplate su = FolioTrackDatabase.superuser(db);
+        assertThat(su.queryForList("SELECT relname FROM pg_class WHERE relkind = 'v' AND relname LIKE 'v\\_my\\_%' "
+                + "AND coalesce(reloptions, '{}') @> ARRAY['security_barrier=true'] ORDER BY relname", String.class))
+                .containsExactly("v_my_account", "v_my_holdings", "v_my_orders", "v_my_transactions");
+    }
+
     static Map<String, Object> roleAttributes(PostgreSQLContainer<?> db, String role) {
         return FolioTrackDatabase.superuser(db).queryForMap(
                 "SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls FROM pg_roles WHERE rolname = ?", role);

@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.Container.ExecResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 // The EXISTING-volume path. Rebuilds what the old setup left behind (POSTGRES_USER=foliotrack, a superuser, ran
 // Flyway V1..V5 and the app; it owns everything; there is real data), runs the documented upgrade (the bootstrap
@@ -132,7 +134,8 @@ class ExistingDatabaseUpgradeIT {
     }
 
     // The real application, with the three new logins, on the upgraded database: Flyway (as the migration role)
-    // validates V1..V5 without applying anything, the runtime role serves requests, old data is still readable.
+    // validates V1..V5 and applies V6.. on top (V7 reconstructs the old position's cost basis from its order history),
+    // the runtime role serves requests, and the old data is still there, unchanged apart from the new columns.
     @Test
     @Order(7)
     void applicationBootsWithTheNewLoginsAndOldDataSurvives() throws Exception {
@@ -150,7 +153,7 @@ class ExistingDatabaseUpgradeIT {
             String token = mapper.readTree(registered.body()).get("accessToken").asText();
 
             HttpResponse<String> order = send(http, json(base + "/api/me/orders", token,
-                    "{\"symbol\":\"AAPL\",\"side\":\"BUY\",\"quantity\":2}"));
+                    "{\"symbol\":\"AAPL\",\"side\":\"BUY\",\"quantity\":2}", "upgrade-it-order-1"));
             assertThat(order.statusCode()).isEqualTo(201);
             assertThat(mapper.readTree(order.body()).get("status").asText()).isEqualTo("FILLED");
 
@@ -160,9 +163,26 @@ class ExistingDatabaseUpgradeIT {
         }
 
         JdbcTemplate su = FolioTrackDatabase.superuser(db);
-        // Nothing was migrated and nothing pre-existing changed; the new rows are on top
-        assertThat(history(su)).isEqualTo(historyBefore);
+        // The old history is untouched (same rows, same checksums); the new migrations follow, run by the migration role
+        List<Map<String, Object>> history = history(su);
+        assertThat(history.subList(0, historyBefore.size())).isEqualTo(historyBefore);
+        assertThat(history.subList(historyBefore.size(), history.size()))
+                .extracting(row -> row.get("version"), row -> row.get("installed_by"), row -> row.get("success"))
+                .containsExactly(
+                        tuple("6", FolioTrackDatabase.MIGRATION_USER, true),
+                        tuple("7", FolioTrackDatabase.MIGRATION_USER, true),
+                        tuple("8", FolioTrackDatabase.MIGRATION_USER, true),
+                        tuple("9", FolioTrackDatabase.MIGRATION_USER, true));
+        // Every pre-existing value is unchanged, except the columns the new migrations add or re-derive
         assertThat(fingerprints(su)).isEqualTo(dataBefore);
+        // Reconstructed from the old BUY 3 @ 227.50, not from the old avg_cost: basis 682.50, avg 227.5000
+        assertThat(su.queryForMap("SELECT cost_basis, avg_cost FROM holdings WHERE user_id = ?", oldUserId))
+                .containsEntry("cost_basis", new BigDecimal("682.50"))
+                .containsEntry("avg_cost", new BigDecimal("227.5000"));
+        assertThat(su.queryForObject("SELECT count(*) FROM orders WHERE user_id = ? AND realized_pnl IS NOT NULL",
+                Integer.class, oldUserId)).isZero();
+        // The upgraded database ends up with the same privileges as a fresh one, for the new objects too
+        PrivilegeChecks.assertPhase2ObjectsKeepTheRoleModel(db);
         assertThat(su.queryForObject("SELECT count(*) FROM orders WHERE user_id = ?", Integer.class, oldUserId))
                 .isEqualTo(2);
     }
@@ -181,20 +201,30 @@ class ExistingDatabaseUpgradeIT {
         return ids;
     }
 
-    // md5 of every pre-upgrade row, column by column; rows created afterwards (id above the old max) are ignored
+    // md5 of every pre-upgrade row, column by column; rows created afterwards (id above the old max) are ignored.
+    // Columns that V6.. add, or whose type V9 changes (avg_cost: 227.50 becomes 227.5000), are left out; the test
+    // checks their values directly.
     private static Map<String, String> fingerprints(JdbcTemplate jdbc) {
         Map<String, String> result = new LinkedHashMap<>();
         for (String table : DATA_TABLES) {
-            result.put(table, jdbc.queryForObject("SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t.id), '')) FROM "
-                    + table + " t WHERE t.id <= ?", String.class, maxIdsBefore.get(table)));
+            result.put(table, jdbc.queryForObject("SELECT md5(coalesce(string_agg((to_jsonb(t) - ARRAY['avg_cost', "
+                    + "'cost_basis', 'realized_pnl', 'idempotency_key', 'request_hash'])::text, '|' ORDER BY t.id), '')) "
+                    + "FROM " + table + " t WHERE t.id <= ?", String.class, maxIdsBefore.get(table)));
         }
         return result;
     }
 
     private static HttpRequest json(String url, String token, String body) {
+        return json(url, token, body, null);
+    }
+
+    private static HttpRequest json(String url, String token, String body, String idempotencyKey) {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
+        }
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
         }

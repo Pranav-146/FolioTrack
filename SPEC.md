@@ -146,6 +146,13 @@ Each phase is delivered on its own branch with the same phase summary as above.
   error JSON; single instance only. CSRF stays disabled only because the API is stateless and bearer-only (a
   test asserts no `Set-Cookie`). The dashboard gets a logout button that revokes the token.
 
+- **Phase U1b: Testcontainers and the database privilege model.** Testcontainers (PostgreSQL 16) integration
+  tests (`*IT`, failsafe) with merged JaCoCo coverage. The app stops running as the superuser: a superuser
+  bootstrap script (`docker/initdb`, idempotent) creates a migration role (owns the schema, runs Flyway only),
+  a least-privilege runtime role (DML only) and the existing read-only role, and performs V3's `set_config`
+  REVOKE, which is a silent no-op for non-superusers. The same script is the documented, non-destructive
+  upgrade path for existing volumes. V1-V5 are unchanged; no new versioned migration is needed.
+
 ### Rule updates (approved after U1 started; they win over the locked decisions above)
 - JWT: `JWT_SECRET` env var only, at least 32 bytes, fail fast at startup, no default. Validate `exp`, `iss`
   and `aud`. Short-lived access token. Logout is required.

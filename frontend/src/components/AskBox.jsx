@@ -49,6 +49,7 @@ export default function AskBox() {
               </pre>
               <small>
                 {response.rowCount} row{response.rowCount === 1 ? '' : 's'} returned
+                {response.truncated && ' (cut off: the answer is based on part of the result)'}
               </small>
             </>
           ) : (

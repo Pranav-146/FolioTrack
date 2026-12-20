@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { placeOrder } from '../api.js'
-import { money } from '../format.js'
+import { newIdempotencyKey, placeOrder } from '../api.js'
+import { money, pnlClass } from '../format.js'
 import ErrorMessage from './ErrorMessage.jsx'
 
 export default function OrderForm({ onFilled }) {
@@ -18,7 +18,7 @@ export default function OrderForm({ onFilled }) {
     setError(null)
     try {
       // Both FILLED and REJECTED come back as 201; a rejection is a business outcome, not an HTTP error
-      const order = await placeOrder({ symbol: symbol.trim(), side, quantity: Number(quantity) })
+      const order = await placeOrder({ symbol: symbol.trim(), side, quantity: Number(quantity) }, newIdempotencyKey())
       setResult(order)
       if (order.status === 'FILLED') onFilled()
     } catch (err) {
@@ -56,6 +56,11 @@ export default function OrderForm({ onFilled }) {
         <div className={`result ${result.status === 'FILLED' ? 'filled' : 'rejected'}`}>
           <span className="badge">{result.status}</span> {result.side} {result.quantity} {result.symbol} at{' '}
           {money(result.priceAtExecution)}
+          {result.realizedPnl != null && (
+            <div>
+              Realized P&amp;L <strong className={pnlClass(result.realizedPnl)}>{money(result.realizedPnl)}</strong>
+            </div>
+          )}
           {result.rejectionReason && <div>Reason: {result.rejectionReason}</div>}
         </div>
       )}

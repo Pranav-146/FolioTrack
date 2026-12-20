@@ -60,6 +60,10 @@
     {
       "key": "escalationEmail",
       "value": ""
+    },
+    {
+      "key": "buyKey",
+      "value": ""
     }
   ],
   "item": [
@@ -1332,7 +1336,7 @@
                   "const p = pm.response.json();",
                   "pm.test(\"Has cash, holdings and totals\", function () {",
                   "    pm.expect(p).to.have.all.keys(\"userId\", \"name\", \"cashBalance\", \"holdings\", \"totalMarketValue\",",
-                  "        \"totalCostBasis\", \"totalUnrealizedPnl\", \"totalValue\");",
+                  "        \"totalCostBasis\", \"totalUnrealizedPnl\", \"totalValue\", \"totalRealizedPnl\");",
                   "    pm.expect(p.userId).to.eql(Number(pm.collectionVariables.get(\"userId\")));",
                   "    pm.expect(p.holdings).to.be.an(\"array\");",
                   "});",
@@ -1346,6 +1350,7 @@
                   "pm.test(\"A new account starts with 100000.00 cash and no holdings\", function () {",
                   "    pm.expect(p.cashBalance).to.eql(100000);",
                   "    pm.expect(p.holdings).to.be.empty;",
+                  "    pm.expect(p.totalRealizedPnl).to.eql(0);",
                   "});",
                   "pm.collectionVariables.set(\"cashBefore\", p.cashBalance);"
                 ]
@@ -1367,6 +1372,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{buyKey}}"
               }
             ],
             "url": {
@@ -1392,6 +1401,16 @@
           },
           "event": [
             {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// One key for this BUY; the replay and conflict requests below reuse it",
+                  "pm.collectionVariables.set(\"buyKey\", \"postman-buy-\" + Date.now());"
+                ]
+              }
+            },
+            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
@@ -1406,6 +1425,7 @@
                   "    pm.expect(o.rejectionReason).to.be.null;",
                   "    pm.expect(o.priceAtExecution).to.eql(Number(pm.collectionVariables.get(\"koOriginalPrice\")));",
                   "});",
+                  "pm.test(\"A BUY has no realized P&L\", () => pm.expect(o.realizedPnl).to.be.null);",
                   "pm.collectionVariables.set(\"buyOrderId\", o.id);"
                 ]
               }
@@ -1448,6 +1468,109 @@
           ]
         },
         {
+          "name": "Replay BUY - same key and body returns the original order (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{buyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"symbol\": \"KO\",\n  \"side\": \"BUY\",\n  \"quantity\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 201, like the first response\", () => pm.response.to.have.status(201));",
+                  "const o = pm.response.json();",
+                  "pm.test(\"Same order id: nothing executed twice\", () =>",
+                  "    pm.expect(o.id).to.eql(Number(pm.collectionVariables.get(\"buyOrderId\"))));",
+                  "pm.test(\"Same body as the original\", () => pm.expect(o.status).to.eql(\"FILLED\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Replay BUY - same key, different quantity (422)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{buyKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"symbol\": \"KO\",\n  \"side\": \"BUY\",\n  \"quantity\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "const e = pm.response.json();",
+                  "pm.test(\"Standard error JSON naming the key\", function () {",
+                  "    pm.expect(e.status).to.eql(422);",
+                  "    pm.expect(e.message).to.include(\"Idempotency-Key\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Place SELL order (FILLED)",
           "request": {
             "method": "POST",
@@ -1455,6 +1578,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1491,6 +1618,8 @@
                   "    pm.expect(o.side).to.eql(\"SELL\");",
                   "    pm.expect(o.status).to.eql(\"FILLED\");",
                   "});",
+                  "// Bought and sold at the same price, so the realized P&L is exactly zero",
+                  "pm.test(\"A SELL reports its realized P&L\", () => pm.expect(o.realizedPnl).to.eql(0));",
                   "pm.collectionVariables.set(\"sellOrderId\", o.id);"
                 ]
               }
@@ -1505,6 +1634,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1554,6 +1687,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1595,6 +1732,97 @@
           ]
         },
         {
+          "name": "Place order - no Idempotency-Key (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"symbol\": \"KO\",\n  \"side\": \"BUY\",\n  \"quantity\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"Message explains the header\", () => pm.expect(pm.response.json().message).to.include(\"Idempotency-Key\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Place order - Idempotency-Key with a space (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "not a valid key"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"symbol\": \"KO\",\n  \"side\": \"BUY\",\n  \"quantity\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Place order - zero quantity (400)",
           "request": {
             "method": "POST",
@@ -1602,6 +1830,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1647,6 +1879,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1692,6 +1928,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1736,6 +1976,10 @@
               {
                 "key": "Content-Type",
                 "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
               }
             ],
             "url": {
@@ -1983,6 +2227,171 @@
                   "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
                   "pm.test(\"BUY + SELL of one share at the same price nets to zero\", () =>",
                   "    pm.expect(pm.response.json().cashBalance).to.eql(Number(pm.collectionVariables.get(\"cashBefore\"))));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Portfolio history",
+      "item": [
+        {
+          "name": "Get portfolio history (3 snapshots)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio/history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio",
+                "history"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const h = pm.response.json();",
+                  "pm.test(\"Has window, truncated flag and points\", () => pm.expect(h).to.have.all.keys(\"from\", \"to\", \"truncated\", \"points\"));",
+                  "// registration, the BUY and the SELL each recorded one snapshot; rejected orders and replays none",
+                  "pm.test(\"Three real snapshots, nothing fabricated\", () => pm.expect(h.points.length).to.eql(3));",
+                  "pm.test(\"Not truncated\", () => pm.expect(h.truncated).to.be.false);",
+                  "pm.test(\"Oldest to newest\", function () {",
+                  "    const t = h.points.map(p => Date.parse(p.takenAt));",
+                  "    pm.expect(t).to.eql([...t].sort((a, b) => a - b));",
+                  "});",
+                  "const cents = n => Math.round(n * 100);",
+                  "pm.test(\"Each point: totalValue = cash + marketValue\", () =>",
+                  "    h.points.forEach(p => pm.expect(cents(p.totalValue)).to.eql(cents(p.cash) + cents(p.marketValue))));",
+                  "pm.test(\"First point is the 100000.00 starting cash\", () => pm.expect(h.points[0].totalValue).to.eql(100000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get portfolio history - limit 1 is truncated, keeps the newest",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio/history?limit=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const h = pm.response.json();",
+                  "pm.test(\"One point, truncated\", function () {",
+                  "    pm.expect(h.points.length).to.eql(1);",
+                  "    pm.expect(h.truncated).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get portfolio history - limit above cap (400)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio/history?limit=2001",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "2001"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get portfolio history - from after to (400)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/me/portfolio/history?from=2030-01-02T00:00:00Z&to=2030-01-01T00:00:00Z",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "me",
+                "portfolio",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2030-01-02T00:00:00Z"
+                },
+                {
+                  "key": "to",
+                  "value": "2030-01-01T00:00:00Z"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 400\", () => pm.response.to.have.status(400));"
                 ]
               }
             }

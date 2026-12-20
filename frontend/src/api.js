@@ -25,7 +25,7 @@ export function setUnauthorizedHandler(handler) {
 }
 
 async function request(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json' }
+  const headers = { 'Content-Type': 'application/json', ...options.headers }
   // Login and register hand out tokens, so they never get one (a stale token there would only cause trouble).
   // Everything else, logout included, sends it.
   const isTokenRequest = path === '/api/auth/login' || path === '/api/auth/register'
@@ -74,8 +74,21 @@ export function getPortfolio() {
   return request('/api/me/portfolio')
 }
 
-export function placeOrder(order) {
-  return request('/api/me/orders', { method: 'POST', body: JSON.stringify(order) })
+// One key per order the user means to place. Sending the same order again with the SAME key (a retry after a
+// timeout) can never execute it twice: the server answers with the order it already has. The form makes a new key
+// for every submit, so two deliberate identical orders are still two orders.
+export function newIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID()
+  // randomUUID only exists in secure contexts (https or localhost); getRandomValues works everywhere
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function placeOrder(order, idempotencyKey) {
+  return request('/api/me/orders', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify(order),
+  })
 }
 
 export function ask(question) {

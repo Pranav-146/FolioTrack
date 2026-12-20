@@ -12,6 +12,11 @@
 # start - 14 x order cost (never negative), the holding grows by 14 x quantity, 20 new orders and
 # 14 new transactions. Without the row lock on the user, parallel orders could read the same balance
 # and overspend.
+#
+# Second part (idempotency): 10 copies of ONE more order, all with the same Idempotency-Key, sent in
+# parallel, like a client retrying a request that timed out. Expected: all 10 get the same 201 body, and
+# exactly one new order (and at most one transaction) exists. Without the key lookup under the user lock,
+# the copies would race to insert and the losers would get a 409.
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
@@ -70,8 +75,9 @@ echo "Sending $ORDERS parallel BUY $qty $SYMBOL orders ($(fmt "$cost") each)..."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 for i in $(seq 1 "$ORDERS"); do
+  # A distinct key per order: these are 20 different orders, not retries of one
   curl -s -o "$out/$i.json" -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-    -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":$qty}" \
+    -H "Idempotency-Key: concurrency-check-$$-$i" -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":$qty}" \
     "$BASE_URL/api/me/orders" > "$out/$i.code" &
 done
 wait
@@ -99,8 +105,24 @@ check "$SYMBOL holding quantity" "$end_qty" "$((start_qty + expected_filled * qt
 check "new order rows" "$new_orders" "$ORDERS"
 check "new transaction rows (one per fill)" "$new_txns" "$expected_filled"
 
+echo "Sending 10 parallel copies of SELL 1 $SYMBOL with ONE Idempotency-Key..."
+KEY="concurrency-check-retry-$$-$RANDOM"
+before_orders=$(total_elements orders)
+before_txns=$(total_elements transactions)
+mkdir "$out/same"
+for i in $(seq 1 10); do
+  curl -s -o "$out/same/$i.json" -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+    -H "Idempotency-Key: $KEY" -d "{\"symbol\":\"$SYMBOL\",\"side\":\"SELL\",\"quantity\":1}" \
+    "$BASE_URL/api/me/orders" > "$out/same/$i.code" &
+done
+wait
+check "same-key HTTP 201 responses" "$(grep -lx 201 "$out"/same/*.code | wc -l || true)" "10"
+check "same-key distinct response bodies" "$(cat "$out"/same/*.json | sort -u | wc -l)" "1"
+check "same-key new order rows" "$(($(total_elements orders) - before_orders))" "1"
+check "same-key new transaction rows" "$(($(total_elements transactions) - before_txns))" "1"
+
 if ((failures > 0)); then
   echo "FAIL: $failures check(s) failed"
   exit 1
 fi
-echo "PASS: $filled filled, $rejected rejected, no overspend"
+echo "PASS: $filled filled, $rejected rejected, no overspend; 10 same-key retries made 1 order"

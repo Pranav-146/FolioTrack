@@ -37,6 +37,9 @@ export default function PortfolioTable({ refreshKey }) {
         <div>
           Total value <strong>{money(portfolio.totalValue)}</strong>
         </div>
+        <div>
+          Realized P&amp;L <strong className={pnlClass(portfolio.totalRealizedPnl)}>{money(portfolio.totalRealizedPnl)}</strong>
+        </div>
       </div>
 
       {portfolio.holdings.length === 0 ? (

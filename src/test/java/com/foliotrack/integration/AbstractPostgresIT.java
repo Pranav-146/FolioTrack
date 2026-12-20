@@ -205,6 +205,20 @@ abstract class AbstractPostgresIT {
                 + "FROM portfolio_snapshots WHERE user_id = ? ORDER BY taken_at, id", userId);
     }
 
+    // Every row the user owns (account, holdings, orders, transactions, snapshots) as one JSON text in a fixed order,
+    // for before/after comparisons: one changed cent, an extra or a missing row, even a new timestamp, is a difference.
+    // The password hash is left out (it is not the user's data in this sense, and never needs comparing).
+    protected static String rowsOf(long userId) {
+        return superuser().queryForObject("""
+                SELECT jsonb_build_object(
+                    'user', (SELECT to_jsonb(u) - 'password_hash' FROM users u WHERE u.id = ?),
+                    'holdings', (SELECT jsonb_agg(to_jsonb(h) ORDER BY h.id) FROM holdings h WHERE h.user_id = ?),
+                    'orders', (SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM orders o WHERE o.user_id = ?),
+                    'transactions', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM transactions t WHERE t.user_id = ?),
+                    'snapshots', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM portfolio_snapshots s WHERE s.user_id = ?)
+                )::text""", String.class, userId, userId, userId, userId, userId);
+    }
+
     // Every task on its own thread, all released together by one latch, so they genuinely overlap (no sleeps).
     // Returns the results in task order.
     protected static <T> List<T> allAtOnce(List<Callable<T>> tasks) throws Exception {

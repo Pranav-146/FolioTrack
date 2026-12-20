@@ -98,3 +98,67 @@ DAY 2 - Features and polish
 - If something is taking too long, flag it and suggest what to cut. Protect phases 1-6.
 - No unnecessary abstractions, no features beyond this spec.
 - Never hardcode secrets.
+
+---
+
+## Addendum A: Upgrade (approved after the original 8 phases)
+This addendum extends the spec above. Where the two disagree, this addendum wins. FolioTrack remains a
+**simulated paper-trading platform**: prices are set by an admin, no real money or brokerage is involved.
+The "no features beyond this spec" rule still applies, now to this spec plus this addendum.
+
+### Locked decisions
+- **Authentication:** stateless JWT, HS256, 30-minute lifetime, sent in the `Authorization: Bearer` header,
+  no refresh tokens (logout revokes through `token_version`; see the U1 amendment). Issued and validated with `spring-boot-starter-oauth2-resource-server`
+  (Nimbus), not a hand-rolled filter or jjwt. The signing secret comes from the `JWT_SECRET` env var.
+- **Identity:** user-scoped endpoints move from `/api/users/{id}/...` to `/api/me/...`. The user id comes
+  only from the authenticated token, never from the client (no user id in paths, params or bodies).
+- **Accounts:** `POST /api/auth/register` creates a `USER` with 100000.00 starting cash.
+  `POST /api/auth/login` returns a token. Passwords are BCrypt-hashed. The login error never reveals
+  whether the email exists.
+- **Seeded demo users** keep a NULL password hash and cannot log in.
+- **Admin:** one `ADMIN` is bootstrapped at startup from `ADMIN_EMAIL` / `ADMIN_PASSWORD` if set and not
+  already present. Only an ADMIN may call `PUT /api/instruments/{symbol}/price`.
+- **Idempotency:** an `Idempotency-Key` header is required on `POST /api/me/orders`.
+- **Performance chart:** built only from real portfolio snapshots recorded after filled orders and price
+  changes. No backfill and no fabricated history.
+- **Rate limiting:** in-memory, per user.
+- **Out of scope:** Kafka, Kubernetes, Redis, microservices or any other new infrastructure.
+
+### Rules carried over
+- Schema changes only through new Flyway migrations; applied migrations (V1 onwards) are never edited.
+- BigDecimal for money, TDD for business logic, secrets only from env vars and never logged.
+
+### Upgrade phases
+Each phase is delivered on its own branch with the same phase summary as above.
+- **Phase U1: Authentication and authorization.** Security and resource-server starters. Migration V4 adds
+  `users.password_hash`, `users.role` (USER/ADMIN, CHECK) and a unique index on `lower(email)`. Register
+  and login endpoints. Admin bootstrap. `/api/me/...` endpoints. Access rules: auth endpoints, Swagger UI,
+  the OpenAPI docs and `/actuator/health` are public; `GET /api/instruments` needs any logged-in user;
+  the price update needs ADMIN; everything else needs a logged-in user. 401 and 403 return the standard
+  ApiError JSON. CORS allows the `Authorization` and `Idempotency-Key` headers and `PUT`. Swagger has a
+  bearer scheme. The Postman collection, frontend API client and user stories are updated.
+- **Phase U1 amendment (approved before U1 was finished).** Tokens also carry and must match an audience
+  (`aud`); issuer and audience are configurable. Logout: `POST /api/auth/logout` increments a new
+  `users.token_version` (migration V5), which every token carries and every request checks, so all of the
+  user's tokens die. Roles are read from the database on each request, and a token whose role claim disagrees
+  is rejected. V5 also adds a CHECK that stored emails are trimmed and lower-cased. In-memory rate limiting on
+  login (per client IP and per normalized email) and register (per IP): 429 with `Retry-After` and the standard
+  error JSON; single instance only. CSRF stays disabled only because the API is stateless and bearer-only (a
+  test asserts no `Set-Cookie`). The dashboard gets a logout button that revokes the token.
+
+### Rule updates (approved after U1 started; they win over the locked decisions above)
+- JWT: `JWT_SECRET` env var only, at least 32 bytes, fail fast at startup, no default. Validate `exp`, `iss`
+  and `aud`. Short-lived access token. Logout is required.
+- Email uniqueness is on the normalized email (trim + lowercase), enforced in the database and the service.
+- Idempotency is checked AFTER acquiring the user row lock and BEFORE any financial change, in the same
+  transaction as the order, so the key and the order are atomic.
+- The cost basis and realized P&L migration RECONSTRUCTS history by replaying FILLED orders in
+  `(created_at, id)` order. Never rounded `avg_cost * quantity`.
+- Portfolio snapshots: one at registration, one after each FILLED order, and one per affected user when an
+  instrument price changes. No fabricated history; skip a snapshot when nothing changed.
+- Coverage is reported as JaCoCo instruction, line and branch coverage separately, and the SonarCloud number
+  separately, saying which is which.
+- The frontend keeps working at every phase. Minimal auth UI in U1; the full redesign only in U5.
+- No pushing, merging or deploying without explicit approval.
+
+- **Phases U2 to U7** are added here as they are approved.

@@ -7,7 +7,8 @@
 #
 # Prerequisites: the stack is running (docker compose up -d --build) from this repo with its .env,
 #                bash (Git Bash on Windows), curl, docker.
-# Usage:         scripts/rollback-check.sh [USER_ID] [SYMBOL]   (defaults: 2 KO; BASE_URL env overrides the API)
+# Usage:         scripts/rollback-check.sh [SYMBOL]   (default: KO; BASE_URL env overrides the API)
+#                It registers a throwaway user for the order, because seeded users can't log in.
 #
 # How it works: OrderService deducts cash, updates the holding and saves the order before it saves the
 # transaction row, all in one @Transactional method. The trigger makes that final insert fail.
@@ -18,8 +19,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 BASE_URL="${BASE_URL:-http://localhost:8080}"
-USER_ID="${1:-2}"
-SYMBOL="${2:-KO}"
+SYMBOL="${1:-KO}"
 
 # Read only the two values needed from .env instead of sourcing it, so nothing in .env gets executed
 env_value() { grep -E "^$1=" .env | head -n1 | cut -d= -f2- | tr -d '\r'; }
@@ -39,14 +39,26 @@ drop_trigger() {
 trap drop_trigger EXIT
 trap 'exit 130' INT TERM
 
-portfolio() { curl -sf "$BASE_URL/api/users/$USER_ID/portfolio"; }
+# Seeded users have no password and can't log in, so each run registers its own throwaway user
+# (100000.00 starting cash) and sends its token on every call.
+EMAIL="rollback-check-$(date +%s)-$RANDOM@example.com"
+TOKEN=$(curl -sf -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Rollback check\",\"email\":\"$EMAIL\",\"password\":\"rollback-check-password\"}" \
+  "$BASE_URL/api/auth/register" | grep -o '"accessToken":"[^"]*"' | cut -d'"' -f4)
+if [[ -z "$TOKEN" ]]; then
+  echo "Could not register a test user at $BASE_URL/api/auth/register" >&2
+  exit 1
+fi
+AUTH="Authorization: Bearer $TOKEN"
+
+portfolio() { curl -sf -H "$AUTH" "$BASE_URL/api/me/portfolio"; }
 cash() { portfolio | grep -o '"cashBalance":[0-9.]*' | cut -d: -f2; }
 holding_qty() {
   local q
   q=$(portfolio | grep -o "\"symbol\":\"$SYMBOL\"[^}]*" | grep -o '"quantity":[0-9]*' | cut -d: -f2 || true)
   echo "${q:-0}"
 }
-order_count() { curl -sf "$BASE_URL/api/users/$USER_ID/orders?size=1" | grep -o '"totalElements":[0-9]*' | cut -d: -f2; }
+order_count() { curl -sf -H "$AUTH" "$BASE_URL/api/me/orders?size=1" | grep -o '"totalElements":[0-9]*' | cut -d: -f2; }
 
 before_cash=$(cash)
 before_qty=$(holding_qty)
@@ -59,8 +71,8 @@ psql_exec "CREATE FUNCTION rollback_check_fail() RETURNS trigger LANGUAGE plpgsq
              FOR EACH ROW EXECUTE FUNCTION rollback_check_fail();" > /dev/null
 echo "Trigger installed; placing BUY 1 $SYMBOL (must be affordable so the order reaches the transaction insert)..."
 
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-  -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":1}" "$BASE_URL/api/users/$USER_ID/orders")
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+  -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":1}" "$BASE_URL/api/me/orders")
 
 drop_trigger
 after_cash=$(cash)

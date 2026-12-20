@@ -3,7 +3,7 @@ import { placeOrder } from '../api.js'
 import { money } from '../format.js'
 import ErrorMessage from './ErrorMessage.jsx'
 
-export default function OrderForm({ userId, onFilled }) {
+export default function OrderForm({ onFilled }) {
   const [symbol, setSymbol] = useState('')
   const [side, setSide] = useState('BUY')
   const [quantity, setQuantity] = useState(1)
@@ -18,7 +18,7 @@ export default function OrderForm({ userId, onFilled }) {
     setError(null)
     try {
       // Both FILLED and REJECTED come back as 201; a rejection is a business outcome, not an HTTP error
-      const order = await placeOrder(userId, { symbol: symbol.trim(), side, quantity: Number(quantity) })
+      const order = await placeOrder({ symbol: symbol.trim(), side, quantity: Number(quantity) })
       setResult(order)
       if (order.status === 'FILLED') onFilled()
     } catch (err) {

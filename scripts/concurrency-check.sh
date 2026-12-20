@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Manual concurrency check: 20 BUY orders for the same user, sent in parallel, must never overspend.
 #
-# LOCAL DEV DB ONLY. This places real orders: it spends the user's cash and adds to their holdings.
+# LOCAL DEV DB ONLY. This registers a throwaway user and places real orders for it.
 # Never point it at a shared or production environment. Not run in CI.
 #
 # Prerequisites: the stack is running (docker compose up -d --build), bash (Git Bash on Windows), curl.
-# Usage:         scripts/concurrency-check.sh [USER_ID] [SYMBOL]   (defaults: 2 KO; BASE_URL env overrides the API)
+# Usage:         scripts/concurrency-check.sh [SYMBOL]   (default: KO; BASE_URL env overrides the API)
 #
 # The order size is chosen from the user's live cash so only 14 of the 20 orders can be paid for.
 # Expected result: every request returns 201, exactly 14 orders are FILLED and 6 REJECTED, final cash is
@@ -15,29 +15,40 @@
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
-USER_ID="${1:-2}"
-SYMBOL="${2:-KO}"
+SYMBOL="${1:-KO}"
 ORDERS=20
 AFFORDABLE=14
+
+# Seeded users have no password and can't log in, so each run registers its own throwaway user
+# (100000.00 starting cash) and sends its token on every call.
+EMAIL="concurrency-check-$(date +%s)-$RANDOM@example.com"
+TOKEN=$(curl -sf -X POST -H 'Content-Type: application/json' \
+  -d "{\"name\":\"Concurrency check\",\"email\":\"$EMAIL\",\"password\":\"concurrency-check-password\"}" \
+  "$BASE_URL/api/auth/register" | grep -o '"accessToken":"[^"]*"' | cut -d'"' -f4)
+if [[ -z "$TOKEN" ]]; then
+  echo "Could not register a test user at $BASE_URL/api/auth/register" >&2
+  exit 1
+fi
+AUTH="Authorization: Bearer $TOKEN"
 
 # Money arrives as JSON numbers with 2 decimals (NUMERIC(15,2)); bash only does integers, so work in cents.
 to_cents() { local v="${1/./}"; echo $((10#$v)); }
 fmt() { printf '%d.%02d' $(($1 / 100)) $(($1 % 100)); }
 
 cash_cents() {
-  to_cents "$(curl -sf "$BASE_URL/api/users/$USER_ID/portfolio" | grep -o '"cashBalance":[0-9.]*' | cut -d: -f2)"
+  to_cents "$(curl -sf -H "$AUTH" "$BASE_URL/api/me/portfolio" | grep -o '"cashBalance":[0-9.]*' | cut -d: -f2)"
 }
 holding_qty() {
   local q
-  q=$(curl -sf "$BASE_URL/api/users/$USER_ID/portfolio" \
+  q=$(curl -sf -H "$AUTH" "$BASE_URL/api/me/portfolio" \
       | grep -o "\"symbol\":\"$SYMBOL\"[^}]*" | grep -o '"quantity":[0-9]*' | cut -d: -f2 || true)
   echo "${q:-0}"
 }
 total_elements() {
-  curl -sf "$BASE_URL/api/users/$USER_ID/$1?size=1" | grep -o '"totalElements":[0-9]*' | cut -d: -f2
+  curl -sf -H "$AUTH" "$BASE_URL/api/me/$1?size=1" | grep -o '"totalElements":[0-9]*' | cut -d: -f2
 }
 
-price=$(to_cents "$(curl -sf "$BASE_URL/api/instruments" \
+price=$(to_cents "$(curl -sf -H "$AUTH" "$BASE_URL/api/instruments" \
   | grep -o "\"symbol\":\"$SYMBOL\"[^}]*" | grep -o '"currentPrice":[0-9.]*' | cut -d: -f2)")
 start_cash=$(cash_cents)
 start_qty=$(holding_qty)
@@ -46,22 +57,22 @@ start_txns=$(total_elements transactions)
 
 qty=$((start_cash / (price * AFFORDABLE)))
 if ((qty < 1)); then
-  echo "User $USER_ID has too little cash ($(fmt "$start_cash")) for this check; pass another USER_ID." >&2
+  echo "Test user has too little cash ($(fmt "$start_cash")) for this check; pass a cheaper SYMBOL." >&2
   exit 1
 fi
 cost=$((price * qty))
 expected_filled=$((start_cash / cost))
 ((expected_filled > ORDERS)) && expected_filled=$ORDERS
 
-echo "User $USER_ID: cash $(fmt "$start_cash"), $SYMBOL at $(fmt "$price")"
+echo "Test user: cash $(fmt "$start_cash"), $SYMBOL at $(fmt "$price")"
 echo "Sending $ORDERS parallel BUY $qty $SYMBOL orders ($(fmt "$cost") each)..."
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 for i in $(seq 1 "$ORDERS"); do
-  curl -s -o "$out/$i.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  curl -s -o "$out/$i.json" -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' \
     -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":$qty}" \
-    "$BASE_URL/api/users/$USER_ID/orders" > "$out/$i.code" &
+    "$BASE_URL/api/me/orders" > "$out/$i.code" &
 done
 wait
 

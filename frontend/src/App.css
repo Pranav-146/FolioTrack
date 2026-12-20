@@ -127,10 +127,29 @@ label {
   color: var(--muted);
 }
 
-.user-selector {
-  flex-direction: row;
+.session {
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.login {
+  max-width: 380px;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+button.link {
+  background: none;
+  border: none;
+  color: var(--accent);
+  padding: 0;
 }
 
 input,

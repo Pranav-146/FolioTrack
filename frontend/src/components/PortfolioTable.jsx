@@ -3,15 +3,15 @@ import { getPortfolio } from '../api.js'
 import { money, pnlClass } from '../format.js'
 import ErrorMessage from './ErrorMessage.jsx'
 
-export default function PortfolioTable({ userId, refreshKey }) {
+export default function PortfolioTable({ refreshKey }) {
   const [portfolio, setPortfolio] = useState(null)
   const [error, setError] = useState(null)
 
   useEffect(() => {
-    // Ignore a slow response for a user who is no longer selected
+    // Ignore a slow response that arrives after the component has moved on (e.g. logout)
     let cancelled = false
     setError(null)
-    getPortfolio(userId)
+    getPortfolio()
       .then((data) => !cancelled && setPortfolio(data))
       .catch((err) => {
         if (!cancelled) {
@@ -22,7 +22,7 @@ export default function PortfolioTable({ userId, refreshKey }) {
     return () => {
       cancelled = true
     }
-  }, [userId, refreshKey])
+  }, [refreshKey])
 
   if (error) return <ErrorMessage error={error} />
   if (!portfolio) return <p>Loading portfolio…</p>

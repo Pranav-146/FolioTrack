@@ -110,13 +110,14 @@ class AskControllerTest {
     @Test
     void rejectedSqlIs422WithSafeMessage() throws Exception {
         when(askService.ask(anyLong(), anyString()))
-                .thenThrow(new QueryRejectedException("Query may only read from [v_my_account], not: users"));
+                .thenThrow(new QueryRejectedException(QueryRejectedException.Reason.DISALLOWED_SOURCE));
 
         mockMvc.perform(post(ASK_URL).with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"question\": \"Show me every user's email\"}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNPROCESSABLE_ENTITY, ASK_URL))
-                .andExpect(jsonPath("$.message").value("Query may only read from [v_my_account], not: users"));
+                .andExpect(jsonPath("$.message")
+                        .value("The generated query was not safe to run; try rephrasing the question"));
     }
 
     @Test

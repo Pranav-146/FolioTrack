@@ -49,10 +49,10 @@ public class AskService {
     private final String sqlPrompt;
     private final String answerPrompt;
 
-    // Prompts live in versioned resource files: a prompt change is a reviewed diff, and v2 can sit beside v1
+    // Prompts live in versioned resource files: a prompt change is a reviewed diff, and v3 can sit beside v2
     public AskService(LlmClient llmClient, SqlValidator sqlValidator, ReadOnlyQueryExecutor queryExecutor,
                       UserRepository userRepository, ObjectMapper objectMapper,
-                      @Value("classpath:prompts/ask-sql-v2.txt") Resource sqlPrompt,
+                      @Value("classpath:prompts/ask-sql-v3.txt") Resource sqlPrompt,
                       @Value("classpath:prompts/ask-answer-v1.txt") Resource answerPrompt) {
         this.llmClient = llmClient;
         this.sqlValidator = sqlValidator;
@@ -90,7 +90,7 @@ public class AskService {
             // e.g. the model invented a column, hit the timeout, or (if the validator ever missed something)
             // the read-only role was denied. The DB message is logged, never returned.
             log.warn("Generated SQL failed for user {}: {}", userId, e.getMostSpecificCause().getMessage());
-            throw new QueryRejectedException("The generated query could not be run; try rephrasing the question");
+            throw new QueryRejectedException(QueryRejectedException.Reason.DATABASE_ERROR);
         }
 
         String answer = llmClient.complete(answerPrompt, """

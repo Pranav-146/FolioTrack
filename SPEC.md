@@ -146,6 +146,13 @@ Each phase is delivered on its own branch with the same phase summary as above.
   error JSON; single instance only. CSRF stays disabled only because the API is stateless and bearer-only (a
   test asserts no `Set-Cookie`). The dashboard gets a logout button that revokes the token.
 
+- **Phase U1b: Testcontainers and the database privilege model.** Testcontainers (PostgreSQL 16) integration
+  tests (`*IT`, failsafe) with merged JaCoCo coverage. The app stops running as the superuser: a superuser
+  bootstrap script (`docker/initdb`, idempotent) creates a migration role (owns the schema, runs Flyway only),
+  a least-privilege runtime role (DML only) and the existing read-only role, and performs V3's `set_config`
+  REVOKE, which is a silent no-op for non-superusers. The same script is the documented, non-destructive
+  upgrade path for existing volumes. V1-V5 are unchanged; no new versioned migration is needed.
+
 ### Rule updates (approved after U1 started; they win over the locked decisions above)
 - JWT: `JWT_SECRET` env var only, at least 32 bytes, fail fast at startup, no default. Validate `exp`, `iss`
   and `aud`. Short-lived access token. Logout is required.
@@ -161,4 +168,13 @@ Each phase is delivered on its own branch with the same phase summary as above.
 - The frontend keeps working at every phase. Minimal auth UI in U1; the full redesign only in U5.
 - No pushing, merging or deploying without explicit approval.
 
-- **Phases U2 to U7** are added here as they are approved.
+- **Phase U2: Financial correctness.** Migrations V6-V9.
+  - Idempotency: `Idempotency-Key` is required on order placement, stored with a request hash and `UNIQUE(user_id, key)`. It is checked after the user row lock. A replay returns the original order; a different payload gets 422.
+  - Cost basis: an exact `holdings.cost_basis`, reconstructed by replaying history (with verification). `avg_cost` is derived, `NUMERIC(16,4)` with a CHECK.
+  - Realized P&L: `orders.realized_pnl` on FILLED SELLs, and a total in the portfolio.
+  - The portfolio is read in one REPEATABLE READ read-only transaction.
+  - Portfolio snapshots and `GET /api/me/portfolio/history` (from/to; default 500 points, max 2000; most recent N, oldest first, with a `truncated` flag).
+  - A global lock order: instrument, then users by ascending id.
+  - Extra CHECKs and indexes, with EXPLAIN evidence.
+  - Recreated `v_my_*` views and `ask-sql-v2.txt`.
+- **Phases U3 to U7** are added here as they are approved.

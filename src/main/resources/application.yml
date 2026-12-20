@@ -5,10 +5,13 @@ spring:
     # Load the same .env file docker-compose uses, so DB credentials live in one place.
     # Real environment variables (Docker, CI) take precedence over values in this file.
     import: optional:file:.env[.properties]
+  # The app runs as the least-privilege runtime role: DML on the tables, no DDL, owns nothing.
+  # docker/initdb/10-foliotrack-roles.sh creates it; DatabaseRoleGuard refuses to start with a more powerful login.
+  # No defaults for users or passwords: a missing value stops startup instead of falling back to something.
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${POSTGRES_DB}
-    username: ${POSTGRES_USER}
-    password: ${POSTGRES_PASSWORD}
+    username: ${DB_APP_USER}
+    password: ${DB_APP_PASSWORD}
   jpa:
     hibernate:
       # Flyway owns the schema; Hibernate only checks that entities match it at startup.
@@ -16,9 +19,14 @@ spring:
     # Don't keep DB sessions open during view rendering; all DB work happens in the service layer.
     open-in-view: false
   flyway:
+    # Migrations run on their own connection as the schema-owning migration role, never as the runtime role
+    user: ${DB_MIGRATION_USER}
+    password: ${DB_MIGRATION_PASSWORD}
     placeholders:
       # V3 creates the read-only role with this password, so it never appears in a committed migration
       readonly_password: ${DB_READONLY_PASSWORD}
+      # afterMigrate.sql keeps this role away from flyway_schema_history
+      app_user: ${DB_APP_USER}
   http:
     client:
       # Applied to the auto-configured RestClient.Builder the LLM client uses, so a slow LLM can't hang a request

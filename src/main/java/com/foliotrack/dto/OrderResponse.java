@@ -16,7 +16,9 @@ public record OrderResponse(
         OrderStatus status,
         // null for FILLED orders
         String rejectionReason,
-        Instant createdAt) {
+        Instant createdAt,
+        // Proceeds minus the cost basis the sale released; only on FILLED SELL orders, null otherwise
+        BigDecimal realizedPnl) {
 
     public static OrderResponse from(TradeOrder order) {
         return new OrderResponse(
@@ -27,6 +29,7 @@ public record OrderResponse(
                 order.getPriceAtExecution(),
                 order.getStatus(),
                 order.getRejectionReason(),
-                order.getCreatedAt());
+                order.getCreatedAt(),
+                order.getRealizedPnl());
     }
 }

@@ -12,5 +12,7 @@ public record PortfolioResponse(
         BigDecimal totalCostBasis,
         BigDecimal totalUnrealizedPnl,
         // cash + market value of all holdings
-        BigDecimal totalValue) {
+        BigDecimal totalValue,
+        // Sum of every FILLED SELL's realized P&L: gains and losses already locked in by selling
+        BigDecimal totalRealizedPnl) {
 }

@@ -1,5 +1,6 @@
 package com.foliotrack.web;
 
+import com.foliotrack.exception.IdempotencyKeyConflictException;
 import com.foliotrack.service.InstrumentService;
 import com.foliotrack.service.OrderService;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import static com.foliotrack.web.ApiErrorMatchers.apiErrorWithoutFieldErrors;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,10 +45,10 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void dataIntegrityViolationReturns409WithoutSqlDetails() throws Exception {
-        when(orderService.placeOrder(eq(1L), any()))
+        when(orderService.placeOrder(eq(1L), anyString(), any()))
                 .thenThrow(new DataIntegrityViolationException("violates check constraint \"users_cash_balance_check\""));
 
-        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+        mockMvc.perform(post(ORDERS_URL).header("Idempotency-Key", "k-1").with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.CONFLICT, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("Request violates a data constraint; no changes were saved"))
                 .andExpect(jsonPath("$.message").value(not(containsString("constraint \""))));
@@ -54,16 +56,27 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void unexpectedExceptionReturns500WithoutLeakingInternals() throws Exception {
-        when(orderService.placeOrder(eq(1L), any())).thenThrow(new IllegalStateException("secret internal detail"));
+        when(orderService.placeOrder(eq(1L), anyString(), any())).thenThrow(new IllegalStateException("secret internal detail"));
 
-        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+        mockMvc.perform(post(ORDERS_URL).header("Idempotency-Key", "k-1").with(user(1)).contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.INTERNAL_SERVER_ERROR, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value("An unexpected error occurred"));
     }
 
+    // Same key, different order: the request is well-formed but can't be applied (README "Idempotency")
+    @Test
+    void idempotencyKeyConflictReturns422() throws Exception {
+        when(orderService.placeOrder(eq(1L), anyString(), any())).thenThrow(new IdempotencyKeyConflictException());
+
+        mockMvc.perform(post(ORDERS_URL).header("Idempotency-Key", "k-1").with(user(1))
+                        .contentType(MediaType.APPLICATION_JSON).content(VALID_ORDER))
+                .andExpect(apiErrorWithoutFieldErrors(HttpStatus.UNPROCESSABLE_ENTITY, ORDERS_URL))
+                .andExpect(jsonPath("$.message").value(containsString("Idempotency-Key")));
+    }
+
     @Test
     void malformedJsonReturns400() throws Exception {
-        mockMvc.perform(post(ORDERS_URL).with(user(1)).contentType(MediaType.APPLICATION_JSON).content("{\"symbol\": \"AAPL\","))
+        mockMvc.perform(post(ORDERS_URL).header("Idempotency-Key", "k-1").with(user(1)).contentType(MediaType.APPLICATION_JSON).content("{\"symbol\": \"AAPL\","))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL))
                 .andExpect(jsonPath("$.message").value(containsString("malformed")));
 
@@ -73,7 +86,7 @@ class GlobalExceptionHandlerTest {
     // Jackson can't map "HOLD" onto the OrderSide enum; the message must not expose Java class names
     @Test
     void unknownOrderSideReturns400WithoutClassNames() throws Exception {
-        mockMvc.perform(post(ORDERS_URL).with(user(1))
+        mockMvc.perform(post(ORDERS_URL).header("Idempotency-Key", "k-1").with(user(1))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"symbol\": \"AAPL\", \"side\": \"HOLD\", \"quantity\": 1}"))
                 .andExpect(apiErrorWithoutFieldErrors(HttpStatus.BAD_REQUEST, ORDERS_URL))

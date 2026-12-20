@@ -15,6 +15,8 @@
 # Expected result: the BUY gets a non-2xx response (the exact code depends on how the error is mapped),
 # and the user's cash, holding and order count are exactly what they were before. The unchanged state is
 # the proof that the earlier steps were rolled back. The trigger is gone afterwards.
+# The rolled-back order also leaves no Idempotency-Key behind: retrying with the SAME key after the trigger
+# is gone must execute the order normally (201 FILLED, one new order, cash down by one share).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -71,8 +73,12 @@ psql_exec "CREATE FUNCTION rollback_check_fail() RETURNS trigger LANGUAGE plpgsq
              FOR EACH ROW EXECUTE FUNCTION rollback_check_fail();" > /dev/null
 echo "Trigger installed; placing BUY 1 $SYMBOL (must be affordable so the order reaches the transaction insert)..."
 
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' \
-  -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":1}" "$BASE_URL/api/me/orders")
+KEY="rollback-check-$$-$RANDOM"
+buy() {
+  curl -s -o "$1" -w '%{http_code}' -X POST -H "$AUTH" -H 'Content-Type: application/json' -H "Idempotency-Key: $KEY" \
+    -d "{\"symbol\":\"$SYMBOL\",\"side\":\"BUY\",\"quantity\":1}" "$BASE_URL/api/me/orders"
+}
+code=$(buy /dev/null)
 
 drop_trigger
 after_cash=$(cash)
@@ -91,8 +97,17 @@ check "$SYMBOL holding unchanged" "$after_qty" "$before_qty"
 check "order count unchanged" "$after_orders" "$before_orders"
 check "trigger removed" "$triggers_left" "0"
 
+echo "Retrying with the same Idempotency-Key..."
+body=$(mktemp)
+retry_code=$(buy "$body")
+check "retry HTTP status" "$retry_code" "201"
+check "retry is FILLED" "$(grep -o '"status":"[A-Z]*"' "$body" | cut -d'"' -f4)" "FILLED"
+check "retry adds one order" "$(order_count)" "$((before_orders + 1))"
+check "$SYMBOL holding after retry" "$(holding_qty)" "$((before_qty + 1))"
+rm -f "$body"
+
 if ((failures > 0)); then
   echo "FAIL: $failures check(s) failed"
   exit 1
 fi
-echo "PASS: failed order left no trace (HTTP $code)"
+echo "PASS: failed order left no trace (HTTP $code); the same key then executed once"

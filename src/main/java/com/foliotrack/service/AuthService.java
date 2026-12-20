@@ -8,6 +8,7 @@ import com.foliotrack.dto.RegisterRequest;
 import com.foliotrack.exception.EmailAlreadyRegisteredException;
 import com.foliotrack.exception.InvalidCredentialsException;
 import com.foliotrack.exception.InvalidPasswordException;
+import com.foliotrack.repository.PortfolioSnapshotRepository;
 import com.foliotrack.repository.UserRepository;
 import com.foliotrack.security.TokenService;
 import com.foliotrack.security.TokenService.IssuedToken;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 
 @Service
@@ -30,15 +32,18 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
+    private final PortfolioSnapshotRepository snapshotRepository;
     // A real hash of a throwaway value. When the email is unknown, login still checks the password against this,
     // so an unknown email takes as long as a wrong password. Otherwise response timing would reveal which
     // emails have accounts, even though the error message is the same.
     private final String dummyHash;
 
-    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, TokenService tokenService) {
+    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, TokenService tokenService,
+                       PortfolioSnapshotRepository snapshotRepository) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
+        this.snapshotRepository = snapshotRepository;
         this.dummyHash = passwordEncoder.encode("timing-equaliser-not-a-real-password");
     }
 
@@ -56,6 +61,9 @@ public class AuthService {
         }
         User user = userRepository.save(new User(request.name().trim(), email, STARTING_CASH,
                 passwordEncoder.encode(request.password()), Role.USER));
+        // The performance chart starts here: the opening balance, in the same transaction as the account, so a
+        // user never exists without it. (Accounts from before snapshots existed get no invented history.)
+        snapshotRepository.recordFor(List.of(user.getId()));
         return toResponse(user);
     }
 

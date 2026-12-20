@@ -443,7 +443,7 @@ class SecurityConfigTest {
     private static PortfolioResponse emptyPortfolio(long userId) {
         BigDecimal zero = new BigDecimal("0.00");
         return new PortfolioResponse(userId, "Dana Lee", new BigDecimal("100000.00"), List.of(), zero, zero, zero,
-                new BigDecimal("100000.00"));
+                new BigDecimal("100000.00"), zero);
     }
 
     private static AuthResponse authResponse() {

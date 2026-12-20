@@ -1,17 +1,28 @@
 services:
   db:
     image: postgres:16-alpine
-    # Only the three variables Postgres needs, interpolated from .env by Compose. No env_file here: that would
-    # hand the database container every secret in .env (LLM key, read-only role password) for no reason.
+    # Only the variables Postgres and the role bootstrap need, interpolated from .env by Compose. No env_file here:
+    # that would hand the database container every secret in .env (LLM key, JWT secret) for no reason.
     # ${VAR:?msg} stops `docker compose up` with a clear error if the variable is missing.
     environment:
+      # The bootstrap superuser. Only the init script and operators use it; the app never logs in as it.
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Read by docker/initdb/10-foliotrack-roles.sh, which creates these three logins
+      DB_MIGRATION_USER: ${DB_MIGRATION_USER:?set DB_MIGRATION_USER in .env}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?set DB_MIGRATION_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      DB_READONLY_USER: ${DB_READONLY_USER:?set DB_READONLY_USER in .env}
+      DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?set DB_READONLY_PASSWORD in .env}
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Runs once, as POSTGRES_USER, when the volume is empty: creates the migration/app/read-only logins.
+      # For an existing volume run it by hand (README, "Upgrading an existing database"); it is idempotent.
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       # $$ escapes $ so the variable is expanded inside the container, not by Compose
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
@@ -21,9 +32,12 @@ services:
 
   app:
     build: .
-    # The app does need everything in .env: DB credentials, the read-only role's password, LLM settings
+    # The app needs most of .env: its own DB logins, JWT and admin settings, LLM settings
     env_file: .env
     environment:
+      # ...but not the superuser's credentials: blanked here so the app container never holds them
+      POSTGRES_USER: ""
+      POSTGRES_PASSWORD: ""
       # Inside the Compose network the database is the `db` service on its container port,
       # not localhost:${DB_PORT} as seen from the host
       DB_HOST: db

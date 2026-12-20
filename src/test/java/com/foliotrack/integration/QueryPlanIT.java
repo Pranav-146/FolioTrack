@@ -81,6 +81,9 @@ class QueryPlanIT extends AbstractPostgresIT {
                 INSERT INTO holdings (user_id, instrument_id, quantity, cost_basis, avg_cost)
                 SELECT u.id, ?, 10, 1000.00, 100.0000 FROM unnest(?::bigint[]) AS u(id)
                 """, thinlyHeldInstrumentId, ids.subList(0, 5).toArray(Long[]::new));
+        // users too: the holder-lock plan joins it, and without fresh statistics the planner's row estimate for
+        // users depends on when autovacuum last ran (other ITs register users first), so the plan could change
+        su.execute("VACUUM ANALYZE users");
         su.execute("VACUUM ANALYZE holdings");
         su.execute("VACUUM ANALYZE orders");
         su.execute("VACUUM ANALYZE portfolio_snapshots");

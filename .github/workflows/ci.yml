@@ -41,7 +41,8 @@ jobs:
           npm ci --ignore-scripts
           npm run build
 
-      # Compiles, runs all unit/controller tests (LLM is mocked, no DB needed) and writes the JaCoCo report
+      # Compiles, runs the unit/controller tests (surefire, no DB) and the integration tests (failsafe, *IT), which
+      # start PostgreSQL 16 with Testcontainers on the runner's Docker, then writes the merged JaCoCo report
       - name: Build and test
         run: ./mvnw -B verify
 
@@ -52,7 +53,9 @@ jobs:
           name: reports
           path: |
             target/site/jacoco/
+            target/site/jacoco-unit/
             target/surefire-reports/
+            target/failsafe-reports/
 
       # Secrets aren't available to PRs from forks, so only scan pushes and same-repo PRs.
       # qualitygate.wait makes this step fail if the SonarCloud quality gate fails.

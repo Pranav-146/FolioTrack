@@ -84,7 +84,22 @@ flowchart LR
 
 **Rate limiting on login and register, in memory.** Login allows 20 attempts per minute per client IP (password spraying) and 5 per minute per normalized email (a botnet guessing one account); registration allows 10 per minute per IP. Over the limit: 429 with `Retry-After` and the standard error JSON, before any password is hashed ([`AuthRateLimiter`](src/main/java/com/foliotrack/security/AuthRateLimiter.java)). Fixed windows in a `ConcurrentHashMap`: simple and exact, at the cost of a possible 2x burst across a window boundary. The counters live in one JVM, so this is **single-instance only**; several instances would need a shared store, which is out of scope. `X-Forwarded-For` is not trusted, because any client can set it.
 
-**CSRF is off because nothing is automatic.** CSRF abuses credentials a browser attaches by itself (cookies, HTTP auth). This API keeps no session and sets no cookie (a test asserts no `Set-Cookie` on login, authenticated calls, 401 and 403); the token travels only in the `Authorization` header, which another site's page can't add. If auth ever moves to a cookie, CSRF protection must come back. Endpoints moved from `/api/users/{id}/…` to `/api/me/…`, so no client-supplied id can select another user. Access rules are URL-based in one place: auth, Swagger and health are public, the price update needs `ADMIN`, and everything else needs a login. 401/403 come back in the same ApiError JSON as every other error. Login returns one message for every failure and hashes even for unknown emails, so neither the text nor the timing reveals which accounts exist. Seeded demo users have no password and can't log in. The only `ADMIN` is bootstrapped from `ADMIN_EMAIL`/`ADMIN_PASSWORD`, and an existing account is never promoted.
+**CSRF is off because nothing is automatic.** CSRF abuses credentials a browser attaches by itself (cookies, HTTP auth). This API keeps no session and sets no cookie (a test asserts no `Set-Cookie` on login, authenticated calls, 401 and 403); the token travels only in the `Authorization` header, which another site's page can't add. If auth ever moves to a cookie, CSRF protection must come back.
+
+**Identity comes only from the token.** Endpoints moved from `/api/users/{id}/…` to `/api/me/…`, so no client-supplied id can select another user. Access rules are URL-based in one place: auth, Swagger and health are public, the price update needs `ADMIN`, and everything else needs a login. 401/403 come back in the same ApiError JSON as every other error. Login returns one message for every failure and hashes even for unknown emails, so neither the text nor the timing reveals which accounts exist. Seeded demo users have no password and can't log in. The only `ADMIN` is bootstrapped from `ADMIN_EMAIL`/`ADMIN_PASSWORD`, and an existing account is never promoted.
+
+**Three database logins, least privilege.** The app no longer runs as the Postgres superuser:
+
+| Login | Used by | Can |
+|---|---|---|
+| `POSTGRES_USER` (superuser) | the role bootstrap script and operators only | everything |
+| `DB_MIGRATION_USER` | Flyway (`spring.flyway.user`) | owns the schema; DDL; `CREATEROLE` (needed by V3, see below) |
+| `DB_APP_USER` | the application (`spring.datasource.username`) | `SELECT/INSERT/UPDATE/DELETE` on tables, `USAGE` on sequences; no DDL, owns nothing, no access to `flyway_schema_history` |
+| `foliotrack_readonly` | the ask feature | `SELECT` on the four `v_my_*` views only (unchanged) |
+
+A superuser step, [`docker/initdb/10-foliotrack-roles.sh`](docker/initdb/10-foliotrack-roles.sh), creates the logins, moves ownership of existing objects to the migration role, grants the runtime privileges (plus `ALTER DEFAULT PRIVILEGES`, so tables from future migrations are usable by the app with no extra grant), and does the one REVOKE that only a superuser can. It is idempotent and never touches data or Flyway history. On a fresh volume the postgres image runs it automatically; on an existing volume you run it once (see [Upgrading an existing database](#upgrading-an-existing-database)). A Flyway `afterMigrate` callback keeps the runtime role off the history table, and [`DatabaseRoleGuard`](src/main/java/com/foliotrack/config/DatabaseRoleGuard.java) stops the app from starting if its login is a superuser, has `CREATEROLE`/`CREATEDB`, can create in `public` or owns tables, so a config slip can't quietly hand the app DDL.
+
+*Why this shape: an experiment, not a guess.* [`PostgresPrivilegeExperimentIT`](src/test/java/com/foliotrack/integration/PostgresPrivilegeExperimentIT.java) runs the real V1–V3 on PostgreSQL 16 as weaker logins. Findings: a login with only `CREATEROLE` (with or without `CREATEDB`) can run all of V3, **except** `REVOKE EXECUTE ON FUNCTION pg_catalog.set_config FROM PUBLIC`, which doesn't fail: Postgres prints `WARNING: no privileges could be revoked for "set_config"` and moves on, so Flyway would record V3 as applied while every role could still call `set_config` (the function the ask feature's isolation depends on). Without `CREATEROLE`, or without `ADMIN OPTION` on the pre-created read-only role, V3 fails with `permission denied to alter role`. The REVOKE is per database. And Flyway itself calls `set_config('search_path', …)` when it connects, so the migration role must keep `EXECUTE` on it. Hence: a superuser does the REVOKE (and gives `set_config` back to the migration role only), and the migration role gets `CREATEROLE` plus `ADMIN OPTION` (without `INHERIT`/`SET`) on the read-only role. On PG16 `CREATEROLE` only lets it manage roles it holds `ADMIN OPTION` on. Alternatives considered: running Flyway as the superuser (simplest, but every migration then runs with unlimited power); a new migration to redo V3's REVOKE (impossible: it would run as the same non-superuser and hit the same silent no-op); editing V3 (forbidden: applied migrations are immutable).
 
 **Pessimistic locking for concurrent orders.** Every order first loads the user row with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`, see [`UserRepository`](src/main/java/com/foliotrack/repository/UserRepository.java)). Orders for the same user therefore run one at a time, and the cash and holdings checks can't go stale. It was chosen over optimistic `@Version` locking because many clicks on one account are exactly the case where optimistic locking fails and needs a retry loop. Orders for different users don't block each other. *Proof:* [`scripts/concurrency-check.sh`](scripts/concurrency-check.sh) fires 20 parallel BUYs that only 14 can afford. Result: 14 filled, 6 rejected, final cash exactly start − 14 × cost, no overspend.
 
@@ -116,8 +131,10 @@ flowchart LR
 
 | What | Result |
 |---|---|
-| Unit + controller tests (`./mvnw verify`, no DB needed) | **261 tests**, 0 failures |
-| Local JaCoCo (backend, `target/site/jacoco`) | **95.8 %** instruction (3077/3213), **94.0 %** line (641/682), **91.0 %** branch (122/134) |
+| Unit + controller tests (surefire, `*Test`, no DB) | **261 tests**, 0 failures |
+| Integration tests (failsafe, `*IT`, PostgreSQL 16 via Testcontainers) | **34 tests**, 0 failures |
+| Local JaCoCo, unit + IT merged (`target/site/jacoco`) | **98.4 %** instruction (3227/3280), **97.9 %** line (684/699), **92.0 %** branch (127/138) |
+| Local JaCoCo, unit tests only (`target/site/jacoco-unit`) | **93.8 %** instruction (3077/3280), **91.7 %** line (641/699), **88.4 %** branch (122/138) |
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |
@@ -125,6 +142,7 @@ flowchart LR
 
 - **Service tests were written first** for order execution: buy, sell, insufficient cash or holdings, average cost, unknown symbol, invalid quantity. Repositories and the LLM client are mocked with Mockito.
 - **Security tests** ([`SecurityConfigTest`](src/test/java/com/foliotrack/web/SecurityConfigTest.java)) send real signed tokens through the real filter chain: missing, malformed, tampered, expired, wrong-key, wrong-issuer, wrong-audience, no-audience, no-`exp`, no-version and `alg: none` tokens all get 401, as do a token used after logout, a token for a deleted account and a signed token whose role claim says ADMIN for a USER. A USER gets 403 on the price update and an ADMIN gets 200. No response sets a cookie. Controller tests prove the user id comes only from the token.
+- **Integration tests** ([`src/test/java/com/foliotrack/integration`](src/test/java/com/foliotrack/integration)) run the whole app on a random port against one shared PostgreSQL 16 container that is set up exactly like a fresh compose volume (bootstrap script, Flyway as the migration role, app as the runtime role). They cover register/login, the `lower(email)` index and the normalized-email CHECK, 8 concurrent registrations of one email (exactly one wins, the rest get 409), logout revoking every token, a role changed in the database applying on the next request, cross-user isolation on portfolio, orders, transactions and ask, USER 403 / ADMIN 200 on the price update, an idempotent admin bootstrap, the privilege model of every login, and the app refusing to start as the migration or superuser login. [`ExistingDatabaseUpgradeIT`](src/test/java/com/foliotrack/integration/ExistingDatabaseUpgradeIT.java) rebuilds an old-style database (V1–V5 applied by the superuser, with data), runs the upgrade twice, and checks data and Flyway history are byte-for-byte unchanged before booting the app on it. Each test class deletes the users it created; none relies on the seeded users.
 - **Rate limiter tests** ([`RateLimiterTest`](src/test/java/com/foliotrack/security/RateLimiterTest.java), [`AuthRateLimiterTest`](src/test/java/com/foliotrack/security/AuthRateLimiterTest.java)) drive a movable clock, so window resets and `Retry-After` values are exact without sleeping.
 - **`SqlValidator` tests** cover allowed queries plus injection attempts: stacked statements, comments, forbidden keywords and functions, Unicode-escaped identifiers, and non-allowlisted tables.
 - **Manual checks** run against a local dev stack, not in CI, and both pass. They need bash (Git Bash on Windows) and the running `docker compose` stack. Both change the dev data, so don't run them anywhere else.
@@ -139,7 +157,7 @@ flowchart LR
 
 | Job | Steps |
 |---|---|
-| `build` | checkout (full history for Sonar) → Temurin 25 + Node 22 → **build frontend** (`npm ci --ignore-scripts && npm run build`) → **`./mvnw verify`** (tests + JaCoCo) → upload reports → **SonarCloud scan** with `sonar.qualitygate.wait=true` (a failed gate fails the build) → **`docker build`** |
+| `build` | checkout (full history for Sonar) → Temurin 25 + Node 22 → **build frontend** (`npm ci --ignore-scripts && npm run build`) → **`./mvnw verify`** (unit tests, then integration tests on PostgreSQL 16 via Testcontainers, merged JaCoCo) → upload reports → **SonarCloud scan** with `sonar.qualitygate.wait=true` (a failed gate fails the build) → **`docker build`** |
 | `api-smoke-test` (needs `build`) | `docker compose up --build` (app + Postgres) → wait for `/actuator/health` → **Newman** runs the Postman collection → tear down |
 
 **Jenkins mapping.** [`Jenkinsfile`](Jenkinsfile) is a **reference only and is not run** for this repo. It shows the same pipeline as Jenkins stages:
@@ -148,7 +166,7 @@ flowchart LR
 |---|---|
 | Checkout | `actions/checkout` |
 | Build (`package -DskipTests`) | covered by `./mvnw verify` |
-| Test (`verify`, JUnit + JaCoCo archive) | `./mvnw verify` + upload reports |
+| Test (`verify`, JUnit + JaCoCo archive; the agent needs Docker for the `*IT` tests) | `./mvnw verify` + upload reports |
 | SonarCloud analysis | SonarCloud scan step |
 | Quality gate (`waitForQualityGate`) | `-Dsonar.qualitygate.wait=true` |
 | Docker build | `docker build` step |
@@ -179,7 +197,7 @@ Paging: `page` defaults to 0, `size` defaults to 20 (1–100).
 Prerequisites: Docker, and Node 22 for the dashboard. Java 25 is only needed to build or test outside Docker.
 
 ```bash
-cp .env.example .env              # set the passwords and JWT_SECRET (openssl rand -base64 48); LLM_API_KEY is optional
+cp .env.example .env              # set all the passwords and JWT_SECRET (openssl rand -base64 48); LLM_API_KEY is optional
 docker compose up -d --build      # Postgres + API on http://localhost:8080 (Flyway seeds 3 users, 10 instruments)
 
 cd frontend
@@ -193,9 +211,25 @@ Other commands:
 - Run the Postman suite: `newman run postman/FolioTrack.postman_collection.json -e postman/FolioTrack.local.postman_environment.json` (add `--env-var adminPassword=…` if your `ADMIN_PASSWORD` differs from `.env.example`).
 - Log in on the dashboard: the seeded users (alice, bob, charlie) have no password, so register a new account. The admin is `ADMIN_EMAIL`/`ADMIN_PASSWORD` from `.env`.
 
+### Upgrading an existing database
+
+A `pgdata` volume created before the role split has everything owned by the superuser and no migration/app logins, so the new app fails at startup with `password authentication failed for user "foliotrack_migration"` (nothing is changed). Upgrade it once; it is non-destructive and safe to repeat:
+
+```bash
+# add DB_MIGRATION_USER/PASSWORD and DB_APP_USER/PASSWORD to .env first (see .env.example)
+docker compose up -d db                     # recreates the db container with the new env vars and init-script mount
+docker compose exec -T db sh /docker-entrypoint-initdb.d/10-foliotrack-roles.sh
+docker compose up -d --build                # app now migrates as the migration role, runs as the runtime role
+```
+
+In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git Bash rewrites the container path. The script only creates roles, transfers ownership and grants privileges: row data and `flyway_schema_history` stay identical (verified by md5 on a real volume and in `ExistingDatabaseUpgradeIT`). Take a `pg_dumpall` first anyway if the data matters.
+
 ## Known limitations
 
 - **Plain `SET app.user_id = …` is not blocked by the database.** Any role can set a custom setting. It is blocked only by the validator (which rejects the `SET` keyword) and by the `SELECT * FROM (…)` wrapper, where a `SET` statement can't parse. (`set_config()` *is* revoked at the DB level.)
+- **The migration role has `CREATEROLE`.** Migration V3 creates and alters the read-only role, and V3 can't be changed. On PG16 that attribute only reaches roles the migration role holds `ADMIN OPTION` on (just `foliotrack_readonly`), but it can still create new, privilege-less roles. The app never uses this login.
+- **`DB_READONLY_USER` must be `foliotrack_readonly`.** V3 hard-codes the name; the bootstrap script refuses anything else.
+- **A fresh database logs a V3 warning.** Flyway prints `no privileges could be revoked for "set_config"` while applying V3 as the migration role. It is expected and harmless: the bootstrap already did that REVOKE as the superuser.
 - **The frontend is outside Sonar's scope.** The scan covers `src/main` only, so all coverage numbers are backend-only. CI just checks that the frontend builds.
 - **The Jenkinsfile is reference-only.** It has never been run. CI is GitHub Actions.
 - **No refresh tokens.** A session lasts at most 30 minutes, then the user logs in again. The dashboard keeps the token in memory, so a page reload logs you out.

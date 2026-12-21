@@ -34,8 +34,11 @@ import static org.mockito.Mockito.when;
 // executor sets it with SET LOCAL inside a transaction it always ends; this proves that holds on the real pool:
 // shrunk to ONE connection here, so every request is guaranteed to reuse the same PostgreSQL session (checked by its
 // backend pid), including right after a request that failed or was cancelled by the statement timeout.
-// (A separate Spring context, because the pool size differs from the other ITs.)
-@TestPropertySource(properties = "foliotrack.readonly-datasource.maximum-pool-size=1")
+// (A separate Spring context, because the pool size differs from the other ITs. It also lifts the per-user ask
+// rate limit, which would otherwise stop the 25-ask loop below at 10: this class tests session isolation, and
+// AskEndToEndIT tests the limit.)
+@TestPropertySource(properties = {"foliotrack.readonly-datasource.maximum-pool-size=1",
+        "foliotrack.ask-rate-limit.per-minute=1000"})
 class AskSessionIsolationIT extends AbstractPostgresIT {
 
     private static final String HOLDINGS = "SELECT pg_backend_pid() AS pid, symbol FROM v_my_holdings";

@@ -177,4 +177,14 @@ Each phase is delivered on its own branch with the same phase summary as above.
   - A global lock order: instrument, then users by ascending id.
   - Extra CHECKs and indexes, with EXPLAIN evidence.
   - Recreated `v_my_*` views and `ask-sql-v2.txt`.
+- **Phase U4: AI and database security hardening.**
+  - Identity only from the token on `/api/me/ask`.
+  - A deny-by-default `SqlValidator` over the parsed AST: function, cast, clause and column allowlists; size, nesting and AST limits.
+  - The executor refuses stacked statements and adds a client-side query timeout.
+  - A result payload cap with a `truncated` flag.
+  - A per-user ask rate limit (in memory, single instance).
+  - Gemini timeouts, with 503/502 mapping and at most one retry.
+  - No sensitive data in logs.
+  - Adversarial unit and Testcontainers tests, including the database with the validator bypassed.
+  - A README privacy section. New prompt files `ask-sql-v3.txt` and `ask-answer-v2.txt`.
 - **Phases U3 to U7** are added here as they are approved.

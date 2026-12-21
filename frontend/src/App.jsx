@@ -1,71 +1,35 @@
-import { useEffect, useState } from 'react'
-import { logout, setAccessToken, setUnauthorizedHandler } from './api.js'
-import LoginForm from './components/LoginForm.jsx'
-import PortfolioTable from './components/PortfolioTable.jsx'
-import OrderForm from './components/OrderForm.jsx'
-import AskBox from './components/AskBox.jsx'
+import { Navigate, Route, Routes } from 'react-router'
+import RequireAuth from './auth/RequireAuth.jsx'
+import Layout from './layout/Layout.jsx'
+import AskPage from './pages/AskPage.jsx'
+import DashboardPage from './pages/DashboardPage.jsx'
+import InstrumentsPage from './pages/InstrumentsPage.jsx'
+import LoginPage from './pages/LoginPage.jsx'
+import OrdersPage from './pages/OrdersPage.jsx'
+import TradePage from './pages/TradePage.jsx'
+import TransactionsPage from './pages/TransactionsPage.jsx'
 
-export default function App() {
-  // The logged-in user ({id, name, email, role}) or null. The token itself stays inside api.js.
-  const [user, setUser] = useState(null)
-  // Bumped after a FILLED order so PortfolioTable refetches; plain lifted state, no state library needed
-  const [refreshKey, setRefreshKey] = useState(0)
-
-  // Forget the session locally: back to the login form
-  function clearSession() {
-    setAccessToken(null)
-    setUser(null)
-  }
-
-  // The Log out button: revoke the token on the server first, then clear locally. If the server call fails
-  // (offline, token already expired) the user is still logged out of this page.
-  async function logOut() {
-    try {
-      await logout()
-    } catch {
-      // nothing more to do: the local session is cleared below either way
-    }
-    clearSession()
-  }
-
-  // An expired or rejected token on any call sends the user back to the login form.
-  // clearSession, not logOut: the token was just refused, so there is nothing to revoke.
-  useEffect(() => setUnauthorizedHandler(clearSession), [])
-
-  function handleLoggedIn(auth) {
-    setAccessToken(auth.accessToken)
-    setUser(auth.user)
-  }
-
-  if (!user) {
-    return (
-      <main>
-        <header>
-          <h1>FolioTrack</h1>
-        </header>
-        <LoginForm onLoggedIn={handleLoggedIn} />
-      </main>
-    )
-  }
-
+// Every URL of the app. main.jsx wraps this in a BrowserRouter; tests use a MemoryRouter.
+export function AppRoutes() {
   return (
-    <main>
-      <header>
-        <h1>FolioTrack</h1>
-        <div className="session">
-          Signed in as <strong>{user.name}</strong>
-          {user.role === 'ADMIN' && <span className="badge">ADMIN</span>}
-          <button type="button" onClick={logOut}>
-            Log out
-          </button>
-        </div>
-      </header>
-      <PortfolioTable refreshKey={refreshKey} />
-      <div className="columns">
-        {/* key={user.id} resets each form's state when a different user logs in */}
-        <OrderForm key={`order-${user.id}`} onFilled={() => setRefreshKey((k) => k + 1)} />
-        <AskBox key={`ask-${user.id}`} />
-      </div>
-    </main>
+    <Routes>
+      <Route path="/login" element={<LoginPage mode="login" />} />
+      <Route path="/register" element={<LoginPage mode="register" />} />
+      <Route
+        element={
+          <RequireAuth>
+            <Layout />
+          </RequireAuth>
+        }
+      >
+        <Route index element={<DashboardPage />} />
+        <Route path="trade" element={<TradePage />} />
+        <Route path="orders" element={<OrdersPage />} />
+        <Route path="transactions" element={<TransactionsPage />} />
+        <Route path="instruments" element={<InstrumentsPage />} />
+        <Route path="ask" element={<AskPage />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   )
 }

@@ -18,7 +18,7 @@ More screenshots: [filled order](docs/screenshots/order-filled.png) · [rejected
 - **Orders:** BUY/SELL market orders at the current price. Exactly once per `Idempotency-Key`: a retried request returns the original order instead of trading again. Each SELL records its realized P&L. Orders that fail a business rule (not enough cash or shares) are stored as `REJECTED` with a reason.
 - **History:** paginated order and transaction history, newest first.
 - **Ask your portfolio:** a plain-English question goes to the LLM, which writes SQL. The SQL is validated and run read-only, scoped to your data, and the result comes back as a plain-English answer (Google Gemini).
-- **React dashboard:** login, portfolio table, order form and ask box (Vite, in [`frontend/`](frontend/)).
+- **React dashboard:** login and registration, a dashboard with a performance chart, a trade form, paginated orders and transactions, an instruments list with an admin-only price control, and the ask page (Vite, in [`frontend/`](frontend/); see [Frontend](#frontend)).
 - **Market simulation:** an ADMIN moves prices with `PUT /api/instruments/{symbol}/price`, so P&L changes. FolioTrack is a simulated paper-trading platform, not a brokerage.
 
 ## Architecture
@@ -106,7 +106,7 @@ A superuser step, [`docker/initdb/10-foliotrack-roles.sh`](docker/initdb/10-foli
 
 **One `@Transactional` method per order, with rollback.** Debiting cash, upserting the holding, saving the order (with its idempotency key) and its transaction, and the snapshot all happen in one transaction, so if any step fails nothing is saved. *Proof:* [`scripts/rollback-check.sh`](scripts/rollback-check.sh) installs a temporary trigger that makes the `transactions` insert fail. The API returned 500, and the user's cash, holding and order count were unchanged. Retrying with the same key after the trigger is gone then filled the order once.
 
-**BigDecimal end to end.** Money is `NUMERIC(15,2)` / `NUMERIC(12,2)` in Postgres and `BigDecimal` in Java, and never a `double`. Every rounding is an explicit `HALF_UP` at a stated scale (cents for money, 4 dp for the derived average cost). The frontend does **no money math**. It only formats values the backend has already computed ([`format.js`](frontend/src/format.js)), because JavaScript numbers are binary floats.
+**BigDecimal end to end.** Money is `NUMERIC(15,2)` / `NUMERIC(12,2)` in Postgres and `BigDecimal` in Java, and never a `double`. Every rounding is an explicit `HALF_UP` at a stated scale (cents for money, 4 dp for the derived average cost). The frontend does **no money math** and never turns money into a JavaScript number, because JavaScript numbers are binary floats. It keeps every money value as its exact decimal text and only formats it (see [Frontend](#frontend)).
 
 **Idempotent orders: the key is checked under the user lock.** `POST /api/me/orders` requires an `Idempotency-Key` header (1–64 of `A-Z a-z 0-9 . _ : -`; missing or malformed → 400). V6 stores it on the order with a `request_hash` (SHA-256 of the normalized `SYMBOL|SIDE|quantity`) under `UNIQUE (user_id, idempotency_key)`. [`OrderService`](src/main/java/com/foliotrack/service/OrderService.java) runs, in one transaction:
 
@@ -233,6 +233,7 @@ That is **about 269 s (4.5 min)** in theory. A typical ask is two LLM calls and 
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |
+| Frontend tests (`npm test`: Vitest + React Testing Library, jsdom; local only, not in CI yet) | **156 tests** in 14 files, 0 failures |
 | Postman collection via Newman (in CI against docker compose) | **48 requests, 183 assertions**, 0 failures (also run on a fresh volume and on an upgraded V1–V5 volume) |
 
 - **Service tests were written first** for order execution: buy, sell, insufficient cash or holdings, average cost, unknown symbol, invalid quantity. Repositories and the LLM client are mocked with Mockito.
@@ -316,9 +317,72 @@ Interactive docs: **http://localhost:8080/swagger-ui.html** (log in, click **Aut
 
 Paging: `page` defaults to 0, `size` defaults to 20 (1–100).
 
+## Frontend
+
+A React 19 single-page app in [`frontend/`](frontend/), built with Vite, Tailwind CSS 4, React Router and Recharts, and tested with Vitest and React Testing Library. It has no state library and no UI kit: one React context holds the session, and each page fetches its own data. A banner on every page says **"Simulated paper trading. No real money."**
+
+| Route | Page |
+|---|---|
+| `/login`, `/register` | Log in or create an account (public) |
+| `/` | Dashboard: cash, total value, unrealized and realized P&L, holdings with server totals, and the performance chart |
+| `/trade` | Market order form and current prices |
+| `/orders`, `/transactions` | Paginated history, 20 per page |
+| `/instruments` | Instruments and prices. ADMINs also see a price editor on each row |
+| `/ask` | Ask your portfolio |
+
+**Money stays exact.** The API sends money as JSON numbers, which `JSON.parse` would turn into binary floats. Some fields can't survive that, for example an 18-digit snapshot value (`NUMERIC(18,2)`). So [`parseApiJson`](frontend/src/money/parseJson.js) reads every response as text and, before parsing, quotes the values of an explicit allowlist of money fields. Those fields arrive as their exact decimal strings in every browser.
+- **One path for every browser.** There is no feature detection.
+- **The allowlist is checked against the backend.** A contract test reads every `BigDecimal` field of the backend DTOs and fails if one is missing from the allowlist.
+- **Formatting is pure string work.** [`format.js`](frontend/src/money/format.js) uses fixed decimals: 2, or 4 for the average cost. It never rounds or does arithmetic.
+- **Totals come from the server.**
+- **The admin price is sent as validated decimal text,** never as a computed float.
+- **The one `Number()` conversion is for the chart's pixel positions.** The chart's tooltips and its table show the exact strings.
+- **A source-guard test enforces these rules.** It fails the build on `parseFloat`, `toFixed`, `Math.round` or stray `Number(` calls, and on any raw-HTML sink or web storage.
+
+**Session.**
+- **The JWT lives in memory only,** never in `localStorage` or a cookie. A page reload therefore logs you out: that is the tradeoff. A script injected later can't read a stored token, though one running during the session could still act. The app has no raw-HTML rendering at all, which keeps that risk small.
+- **Any 401 ends the session** and returns you to the login page.
+- **Logout** calls `POST /api/auth/logout`, which revokes every token of the account, and then clears memory. If that call fails, memory is still cleared, and the page says the session could not be revoked on the server and stays valid until it expires.
+
+**Orders.**
+- **Each new order gets a fresh `Idempotency-Key`.**
+- **A retry reuses the key.** If the outcome is unknown (a network error or a 5xx), retrying the same order sends the same key, so the server replays the order instead of trading twice.
+- **A definite answer discards the key.** That is a 200 or 201, or a 4xx. So does editing any field.
+- **A REJECTED order is an outcome, not an error.** It is shown as such, with its reason.
+
+**Chart.** The chart comes only from `GET /api/me/portfolio/history`.
+- **The header shows the window the server used.** It never implies all-time history.
+- **It doesn't draw a line it doesn't have.** With 0 snapshots it shows an explanation; with 1 it shows the single value.
+- **With 2 or more it draws a step line on a real time axis.** The value is constant between snapshots, so nothing is interpolated.
+- **A truncated response is flagged.**
+- **A table of every snapshot** serves as the text alternative.
+
+**Ask.**
+- **Answers and SQL are rendered as plain text.**
+- **Error states:** a 429 shows a countdown from `Retry-After`. A 503 (assistant unavailable) and a 502 (unusable answer) get different messages, and truncated results are flagged.
+
+**Admin price control.** Hiding the editor from non-admins is a convenience only. The server enforces the ADMIN role and returns 403 to anyone else.
+
+**Configuration.** Nothing is hardcoded to a host, and the frontend holds no secrets.
+- **Development:** the browser talks only to `:5173`, and Vite proxies `/api` to `VITE_DEV_API_TARGET` (default `http://localhost:8080`).
+- **Production, same origin:** serve the built `dist/` behind the same origin as the API (a reverse proxy), with no further config.
+- **Production, separate origin:** build with `VITE_API_BASE_URL=https://api.example` and set `CORS_ALLOWED_ORIGIN` on the backend to the frontend's origin.
+
+**Tests:** `npm test`, 156 tests. They cover:
+- the money parser, formatter and allowlist contract;
+- the API client;
+- the session: 401, logout and logout failure;
+- the order key lifecycle;
+- the chart states;
+- admin visibility;
+- the ask error states;
+- the source guard.
+
+They use a stubbed `fetch`, so no backend is needed.
+
 ## Run locally
 
-Prerequisites: Docker, and Node 22 for the dashboard. Java 25 is only needed to build or test outside Docker.
+Prerequisites: Docker, and Node 22.22.2 or later for the dashboard (jsdom and React Router declare that minimum; older 22.x installs with an engine warning). Java 25 is only needed to build or test outside Docker.
 
 ```bash
 cp .env.example .env              # set all the passwords and JWT_SECRET (openssl rand -base64 48); LLM_API_KEY is optional
@@ -326,7 +390,8 @@ docker compose up -d --build      # Postgres + API on http://localhost:8080 (Fly
 
 cd frontend
 npm ci                            # .npmrc already disables install scripts
-npm run dev                       # dashboard on http://localhost:5173
+npm run dev                       # dashboard on http://localhost:5173 (proxies /api to :8080)
+npm test                          # Vitest + Testing Library, no backend needed
 ```
 
 Other commands:
@@ -359,7 +424,10 @@ In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git
 - **The migration role has `CREATEROLE`.** Migration V3 creates and alters the read-only role, and V3 can't be changed. On PG16 that attribute only reaches roles the migration role holds `ADMIN OPTION` on (just `foliotrack_readonly`), but it can still create new, privilege-less roles. The app never uses this login.
 - **`DB_READONLY_USER` must be `foliotrack_readonly`.** V3 hard-codes the name; the bootstrap script refuses anything else.
 - **A fresh database logs a V3 warning.** Flyway prints `no privileges could be revoked for "set_config"` while applying V3 as the migration role. It is expected and harmless: the bootstrap already did that REVOKE as the superuser.
-- **The frontend is outside Sonar's scope.** The scan covers `src/main` only, so all coverage numbers are backend-only. CI just checks that the frontend builds.
+- **The frontend is outside Sonar's scope, and CI doesn't run its tests yet.** The scan covers `src/main` only, so all coverage numbers are backend-only. CI only checks that the frontend builds; `npm test` runs locally (wiring it into CI is Phase U6).
+- **The frontend bundle is one 711 kB chunk (210 kB gzipped), mostly Recharts,** so Vite prints a chunk-size warning. Splitting the chart into a lazy-loaded chunk would remove it; at this scale it isn't worth the extra code.
+- **The frontend has been checked in Chrome and Edge only.** Firefox and Safari weren't tested. The money parsing doesn't depend on browser-specific JSON features, so they should behave the same.
+- **The README screenshots show the old dashboard.** They predate the Phase U5 redesign.
 - **The Jenkinsfile is reference-only.** It has never been run. CI is GitHub Actions.
 - **No refresh tokens.** A session lasts at most 30 minutes, then the user logs in again. The dashboard keeps the token in memory, so a page reload logs you out.
 - **Logout is all-or-nothing.** It revokes every token of the account (all devices); logging out a single device would need a per-token denylist.

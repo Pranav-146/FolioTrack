@@ -9,6 +9,7 @@ export const NAV_LINKS = [
   { to: '/trade', label: 'Trade' },
   { to: '/orders', label: 'Orders' },
   { to: '/transactions', label: 'Transactions' },
+  { to: '/instruments', label: 'Instruments' },
   { to: '/ask', label: 'Ask' },
 ]
 

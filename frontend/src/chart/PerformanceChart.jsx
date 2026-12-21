@@ -1,7 +1,8 @@
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { card, sectionTitle } from '../components/ui.js'
-import { formatDate, formatDateTime } from '../format/dates.js'
+import { formatDateTime } from '../format/dates.js'
 import { formatMoney } from '../money/format.js'
+import { formatValueTick, timeTickFormatter } from './axis.js'
 import { toChartPoints } from './history.js'
 
 // Portfolio value over time, drawn ONLY from GET /api/me/portfolio/history: real snapshots recorded at
@@ -9,10 +10,6 @@ import { toChartPoints } from './history.js'
 //
 // The line is a step (stepAfter): a snapshot is taken whenever the value changes, so between two snapshots the
 // value really was flat. A sloped line would claim values that never existed.
-
-// Axis ticks are positions Recharts picks, not data, so a compact rounded label is fine there; the exact values
-// are in the tooltip and the table.
-const compact = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', notation: 'compact' })
 
 function SnapshotTooltip({ active, payload }) {
   if (!active || !payload?.length) return null
@@ -84,14 +81,14 @@ export default function PerformanceChart({ history }) {
                   type="number"
                   scale="time"
                   domain={['dataMin', 'dataMax']}
-                  tickFormatter={(time) => formatDate(new Date(time).toISOString())}
+                  tickFormatter={timeTickFormatter(chartPoints.at(-1)?.time - chartPoints[0]?.time)}
                   tick={{ fill: '#334155', fontSize: 12 }}
                 />
                 <YAxis
                   dataKey="y"
                   domain={['auto', 'auto']}
-                  width={72}
-                  tickFormatter={(value) => compact.format(value)}
+                  width={96}
+                  tickFormatter={formatValueTick}
                   tick={{ fill: '#334155', fontSize: 12 }}
                 />
                 <Tooltip content={<SnapshotTooltip />} />

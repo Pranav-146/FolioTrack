@@ -7,6 +7,8 @@ import { buttonSecondary } from '../components/ui.js'
 export const NAV_LINKS = [
   { to: '/', label: 'Dashboard', end: true },
   { to: '/trade', label: 'Trade' },
+  { to: '/orders', label: 'Orders' },
+  { to: '/transactions', label: 'Transactions' },
   { to: '/ask', label: 'Ask' },
 ]
 

@@ -51,10 +51,13 @@ describe('source guard', () => {
     expect(offendingLines(/\bparseFloat\b|\bparseInt\b|\.toFixed\(|Math\.round/, exponent)).toEqual([])
   })
 
-  // ...and Number() is allowed only where a number is genuinely needed: chart pixel positions (chart/) and the
-  // whole-share quantity the user types. Anything else must keep the string.
-  it('converts to Number only for chart positions and share quantities', () => {
-    const allowed = ({ name, line }) => name.startsWith('chart/') || /Number\(quantity\)/.test(line)
+  // ...and Number() is allowed only where a number is genuinely needed and is not money: chart pixel positions
+  // (chart/), the whole-share quantity the user types, and a 429's Retry-After seconds. Money keeps its string.
+  it('converts to Number only for chart positions, share quantities and Retry-After seconds', () => {
+    const allowed = ({ name, line }) =>
+      name.startsWith('chart/') ||
+      /Number\(quantity\)/.test(line) ||
+      (name === 'api.js' && /Number\(value\.trim\(\)\)/.test(line))
     expect(offendingLines(/\bNumber\(/, allowed)).toEqual([])
   })
 })

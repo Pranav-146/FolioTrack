@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+/* Tailwind supplies the design system; these are the only global rules. */
+@layer base {
+  html {
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  /* Figures line up in columns of money */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}

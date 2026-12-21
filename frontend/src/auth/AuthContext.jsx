@@ -16,12 +16,16 @@ export function AuthProvider({ children }) {
   const [expiresAt, setExpiresAt] = useState(null)
   // A message for the login page: why the user is there now
   const [notice, setNotice] = useState(null)
+  // True when the session ended by an explicit logout. The next login may be someone else, so it starts at the
+  // dashboard instead of returning to the page the previous user left (see RequireAuth).
+  const [loggedOut, setLoggedOut] = useState(false)
 
-  const endSession = useCallback((message) => {
+  const endSession = useCallback((message, byLogout = false) => {
     setAccessToken(null)
     setUser(null)
     setExpiresAt(null)
     setNotice(message)
+    setLoggedOut(byLogout)
   }, [])
 
   // A 401 on any authenticated call means the token was refused (expired, revoked, role changed): forget it
@@ -34,6 +38,7 @@ export function AuthProvider({ children }) {
     setAccessToken(auth.accessToken)
     setExpiresAt(auth.expiresAt)
     setNotice(null)
+    setLoggedOut(false)
     setUser(auth.user)
   }, [])
 
@@ -42,24 +47,25 @@ export function AuthProvider({ children }) {
   const signOut = useCallback(async () => {
     try {
       await logout()
-      endSession(LOGGED_OUT)
+      endSession(LOGGED_OUT, true)
     } catch (error) {
       if (error.status === 401) {
         // The server already refused the token, so there is nothing left to revoke
-        endSession(LOGGED_OUT)
+        endSession(LOGGED_OUT, true)
       } else {
         const until = expiresAt ? ` It stays valid until ${formatDateTime(expiresAt)}.` : ''
         endSession(
           `You are logged out on this device, but the session could not be revoked on the server.${until} ` +
             'Log in and out again later to revoke it.',
+          true,
         )
       }
     }
   }, [endSession, expiresAt])
 
   const value = useMemo(
-    () => ({ user, isAdmin: user?.role === 'ADMIN', notice, signIn, signOut }),
-    [user, notice, signIn, signOut],
+    () => ({ user, isAdmin: user?.role === 'ADMIN', notice, loggedOut, signIn, signOut }),
+    [user, notice, loggedOut, signIn, signOut],
   )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

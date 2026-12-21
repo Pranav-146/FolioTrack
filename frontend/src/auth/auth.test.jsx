@@ -107,6 +107,33 @@ describe('logout', () => {
     expect(api.calls[before].headers.Authorization).toBeUndefined() // the login request itself
   })
 
+  // The next person to log in may not be the one who logged out: they start at the dashboard, not on the previous
+  // user's last page
+  it('starts the next login at the dashboard, not on the page the previous user left', async () => {
+    const { user } = renderApp('/trade')
+    await logIn(user, screen)
+    await screen.findByRole('heading', { level: 1, name: 'Trade' })
+    await user.click(screen.getByRole('button', { name: 'Log out' }))
+    await screen.findByRole('heading', { level: 1, name: 'Log in' })
+
+    await logIn(user, screen)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument()
+  })
+
+  it('does return to the page after a session expired (likely the same person)', async () => {
+    const { user } = renderApp('/orders')
+    api.on('GET /api/me/orders', { status: 401, body: { status: 401, message: 'Authentication required' } })
+    await logIn(user, screen)
+    await screen.findByRole('heading', { level: 1, name: 'Log in' })
+
+    api.on('GET /api/me/orders', {
+      status: 200,
+      body: { content: [], page: 0, size: 20, totalElements: 0, totalPages: 0 },
+    })
+    await logIn(user, screen)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Orders' })).toBeInTheDocument()
+  })
+
   it.each([
     ['the server is unreachable', { networkError: true }],
     ['the server fails', { status: 500, body: { status: 500, message: 'boom' } }],

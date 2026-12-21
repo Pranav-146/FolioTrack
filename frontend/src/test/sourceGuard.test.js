@@ -45,7 +45,10 @@ describe('source guard', () => {
   // Money stays an exact decimal string from the API to the screen. Converting it to a JS number would make it a
   // binary float, so these conversions are banned outright...
   it('never parses money into floats', () => {
-    expect(offendingLines(/\bparseFloat\b|\bparseInt\b|\.toFixed\(|Math\.round/)).toEqual([])
+    // One exception: the money formatter reads a BigDecimal's EXPONENT (the "+2" of "1.5E+2") as a small integer,
+    // which is exact; the digits themselves stay a string.
+    const exponent = ({ name, line }) => name === 'money/format.js' && /parseInt\(exponentText, 10\)/.test(line)
+    expect(offendingLines(/\bparseFloat\b|\bparseInt\b|\.toFixed\(|Math\.round/, exponent)).toEqual([])
   })
 
   // ...and Number() is allowed only where a number is genuinely needed: chart pixel positions (chart/) and the

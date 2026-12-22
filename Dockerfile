@@ -17,8 +17,10 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 # ---- Runtime stage ----
 FROM eclipse-temurin:25-jre-alpine@sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89
 
+# Take Alpine's security fixes that are newer than the base image (Trivy: 15 high in its OS packages before,
+# 0 after). Tradeoff: the digest still pins the base, but the upgraded packages depend on the day of the build.
 # Run as an unprivileged user: if the app is ever compromised, the attacker isn't root in the container
-RUN addgroup -S app && adduser -S app -G app
+RUN apk upgrade --no-cache && addgroup -S app && adduser -S app -G app
 WORKDIR /app
 COPY --from=build /workspace/target/foliotrack-*.jar app.jar
 USER app

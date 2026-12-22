@@ -26,11 +26,13 @@ More screenshots: [filled order](docs/screenshots/order-filled.png) · [rejected
 ```mermaid
 flowchart LR
     subgraph Client
-        UI["React dashboard<br/>Vite :5173"]
+        BR["Browser"]
         PM["Postman / Newman"]
     end
 
-    subgraph App["Spring Boot 3.5 · Java 25 · :8080"]
+    NG["nginx (frontend image) · :8080<br/>React app · proxies /api, health, Swagger"]
+
+    subgraph App["Spring Boot 3.5 · Java 25 · not published"]
         SEC["Security filter chain<br/>JWT (HS256) · roles"]
         API["REST controllers<br/>Bean Validation + global error handler"]
         ORD["OrderService<br/>one @Transactional per order"]
@@ -46,8 +48,9 @@ flowchart LR
 
     LLM["Google Gemini"]
 
-    UI -- "JSON + Bearer token · CORS allowlist" --> SEC
-    PM --> SEC
+    BR -- "same origin · JSON + Bearer token" --> NG
+    PM --> NG
+    NG -- "X-Forwarded-For = client IP" --> SEC
     SEC --> API
     API --> ORD
     API --> ASK
@@ -60,7 +63,10 @@ flowchart LR
 
     subgraph CI["GitHub Actions"]
         direction LR
-        C1["frontend build"] --> C2["mvnw verify<br/>tests + JaCoCo"] --> C3["SonarCloud<br/>quality gate"] --> C4["docker build"] --> C5["compose up<br/>+ Newman"]
+        C1["backend: mvnw verify<br/>tests + JaCoCo"] --> C3["sonar: SonarCloud<br/>quality gate"]
+        C2["frontend: npm test,<br/>build, audit"]
+        C1 --> C5["smoke: build both images,<br/>compose up + Newman"]
+        C2 --> C5
     end
 ```
 
@@ -73,7 +79,7 @@ flowchart LR
 | GenAI | Google Gemini (model set via `LLM_MODEL`), JSqlParser for SQL validation |
 | Frontend | React 19, Vite 8 |
 | Testing | JUnit 5, Mockito, `@WebMvcTest` + MockMvc, JaCoCo, Postman/Newman |
-| DevOps | Docker (multi-stage), Docker Compose, GitHub Actions, SonarCloud, reference Jenkinsfile |
+| DevOps | Docker (multi-stage, base images pinned by digest), nginx (unprivileged), Docker Compose, GitHub Actions (actions pinned by SHA), Dependabot, SonarCloud, reference Jenkinsfile |
 
 ## Key engineering decisions
 
@@ -210,7 +216,7 @@ That is **about 269 s (4.5 min)** in theory. A typical ask is two LLM calls and 
 
 *JSqlParser is pinned* (`jsqlparser.version` in `pom.xml`). The validator's safety depends on how it parses SQL, so **any upgrade must rerun the full `SqlValidatorTest`**. Its deny-by-default guard test feeds constructs that are not on the allowlist and expects each to be refused: if a new parser version makes one of them pass, the upgrade has allowed something by default.
 
-**CORS allowlist.** Only the dashboard origin (`http://localhost:5173`, configurable) can call the API from a browser, with `GET`/`POST`/`PUT` and the `Content-Type`, `Authorization` and `Idempotency-Key` headers. Spring Security's CORS filter answers preflights before authentication ([`CorsConfig`](src/main/java/com/foliotrack/config/CorsConfig.java)).
+**CORS allowlist.** Only the dashboard origin (`http://localhost:5173`, configurable) can call the API from a browser, with `GET`/`POST`/`PUT` and the `Content-Type`, `Authorization` and `Idempotency-Key` headers. Spring Security's CORS filter answers preflights before authentication ([`CorsConfig`](src/main/java/com/foliotrack/config/CorsConfig.java)). In the compose stack the web app and the API share nginx's origin, so CORS doesn't come into play there; a foreign `Origin` is still refused (403).
 
 **Supply-chain hardening.**
 - Exact npm versions (`save-exact`) with a committed `package-lock.json`.
@@ -233,8 +239,8 @@ That is **about 269 s (4.5 min)** in theory. A typical ask is two LLM calls and 
 | SonarCloud quality gate | **Passed**. Ratings A / A / A (reliability, security, maintainability) |
 | SonarCloud coverage (its combined line + branch figure, backend only) | **90.3 %** line, **89.4 %** branch (last SonarCloud run, before the auth upgrade) |
 | Bugs / vulnerabilities / code smells / duplication | **0 / 0 / 0 / 0 %** |
-| Frontend tests (`npm test`: Vitest + React Testing Library, jsdom; local only, not in CI yet) | **156 tests** in 14 files, 0 failures |
-| Postman collection via Newman (in CI against docker compose) | **48 requests, 183 assertions**, 0 failures (also run on a fresh volume and on an upgraded V1–V5 volume) |
+| Frontend tests (`npm test`: Vitest + React Testing Library, jsdom; in CI since Phase U6) | **156 tests** in 14 files, 0 failures |
+| Postman collection via Newman (in CI against docker compose, through nginx) | **48 requests, 183 assertions**, 0 failures (also run on a fresh volume and on an upgraded V1–V5 volume) |
 
 - **Service tests were written first** for order execution: buy, sell, insufficient cash or holdings, average cost, unknown symbol, invalid quantity. Repositories and the LLM client are mocked with Mockito.
 - **Security tests** ([`SecurityConfigTest`](src/test/java/com/foliotrack/web/SecurityConfigTest.java)) send real signed tokens through the real filter chain: missing, malformed, tampered, expired, wrong-key, wrong-issuer, wrong-audience, no-audience, no-`exp`, no-version and `alg: none` tokens all get 401, as do a token used after logout, a token for a deleted account and a signed token whose role claim says ADMIN for a USER. A USER gets 403 on the price update and an ADMIN gets 200. No response sets a cookie. Controller tests prove the user id comes only from the token.
@@ -277,24 +283,35 @@ Each test class deletes the users it created; none relies on the seeded users.
 
 ## CI/CD
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request to `main`:
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request to `main`. It builds and tests; it never pushes an image and deploys nothing.
 
 | Job | Steps |
 |---|---|
-| `build` | checkout (full history for Sonar) → Temurin 25 + Node 22 → **build frontend** (`npm ci --ignore-scripts && npm run build`) → **`./mvnw verify`** (unit tests, then integration tests on PostgreSQL 16 via Testcontainers, merged JaCoCo) → upload reports → **SonarCloud scan** with `sonar.qualitygate.wait=true` (a failed gate fails the build) → **`docker build`** |
-| `api-smoke-test` (needs `build`) | `docker compose up --build` (app + Postgres) → wait for `/actuator/health` → **Newman** runs the Postman collection → tear down |
+| `backend` | Temurin 25 → **`./mvnw verify`** (unit tests, then integration tests on PostgreSQL 16 via Testcontainers, merged and unit-only JaCoCo) → upload the reports, and the classes plus the merged `jacoco.xml` for Sonar |
+| `frontend` | Node from `frontend/.nvmrc` → `npm ci --ignore-scripts` → **`npm test`** → `npm run build` → **`npm audit --audit-level=high`** (high and critical fail the job). The full repository is checked out, because the money allowlist contract test reads the backend DTOs; if they were missing that test would fail, not skip |
+| `sonar` (needs `backend`) | **SonarCloud scan** of the backend job's classes and merged coverage, with `sonar.qualitygate.wait=true` (a failed gate fails the run) |
+| `smoke` (needs `backend`, `frontend`) | `docker compose build` (the build check for **both images**, no push) → `docker compose up --wait` (every healthcheck) → **Newman** runs the Postman collection through nginx → upload the results → always `down -v` |
 
-**Jenkins mapping.** [`Jenkinsfile`](Jenkinsfile) is a **reference only and is not run** for this repo. It shows the same pipeline as Jenkins stages:
+**Hardening:**
+- **Pinned actions.** Every action is pinned to a full commit SHA, with its release in a comment. Each SHA was checked against the GitHub API, `git ls-remote` and the release.
+- **Least privilege.** The workflow grants no permissions by default; each job gets `contents: read` only.
+- **No leftover credentials.** Checkouts don't persist the Git token (`persist-credentials: false`).
+- **Superseded runs are cancelled.** A new push to a PR cancels that PR's older run; runs on `main` always finish.
+- **Dependabot** ([`.github/dependabot.yml`](.github/dependabot.yml)) proposes weekly, grouped updates for Maven, npm, GitHub Actions and the Docker base images. Spring Boot, Java, Node and PostgreSQL majors are excluded, because the spec fixes them.
+
+**Who gets the Sonar token.** `SONAR_TOKEN` exists only in the `sonar` job, and that job runs only for pushes to `main` and PRs from this repository's own branches. For PRs from forks and for Dependabot PRs it is skipped, not failed; GitHub wouldn't hand them the secret anyway. The separate job keeps the token out of the JVM that runs the tests. It does **not** isolate the token from a PR's code: the job still runs Maven from the checked-out `pom.xml`, which is why forks never reach it.
+
+**Jenkins mapping.** [`Jenkinsfile`](Jenkinsfile) is a **reference only and has never been run**. It shows the same pipeline as Jenkins stages:
 
 | Jenkins stage | GitHub Actions equivalent |
 |---|---|
-| Checkout | `actions/checkout` |
-| Build (`package -DskipTests`) | covered by `./mvnw verify` |
-| Test (`verify`, JUnit + JaCoCo archive; the agent needs Docker for the `*IT` tests) | `./mvnw verify` + upload reports |
-| SonarCloud analysis | SonarCloud scan step |
+| Checkout | `actions/checkout` in each job |
+| Backend build and tests (`./mvnw -B verify`, JUnit and JaCoCo archived; the agent needs Docker for the `*IT` tests) | `backend` job |
+| Frontend tests and build (`npm ci`, `npm test`, `npm run build`, `npm audit --audit-level=high`) | `frontend` job |
+| SonarCloud analysis | `sonar` job |
 | Quality gate (`waitForQualityGate`) | `-Dsonar.qualitygate.wait=true` |
-| Docker build | `docker build` step |
-| *(not in Jenkinsfile)* | frontend build, `api-smoke-test` job |
+| Docker build (`docker compose build`, no push) | `smoke` job, "Build images" step |
+| *(not in the Jenkinsfile)* | the Newman smoke test |
 
 ## API
 
@@ -365,7 +382,7 @@ A React 19 single-page app in [`frontend/`](frontend/), built with Vite, Tailwin
 
 **Configuration.** Nothing is hardcoded to a host, and the frontend holds no secrets.
 - **Development:** the browser talks only to `:5173`, and Vite proxies `/api` to `VITE_DEV_API_TARGET` (default `http://localhost:8080`).
-- **Production, same origin:** serve the built `dist/` behind the same origin as the API (a reverse proxy), with no further config.
+- **Production, same origin:** the frontend image (nginx) serves the built app and proxies `/api` to the API on the same origin, with no further config (see [DEPLOYMENT.md](DEPLOYMENT.md)).
 - **Production, separate origin:** build with `VITE_API_BASE_URL=https://api.example` and set `CORS_ALLOWED_ORIGIN` on the backend to the frontend's origin.
 
 **Tests:** `npm test`, 156 tests. They cover:
@@ -382,21 +399,28 @@ They use a stubbed `fetch`, so no backend is needed.
 
 ## Run locally
 
-Prerequisites: Docker, and Node 22.22.2 or later for the dashboard (jsdom and React Router declare that minimum; older 22.x installs with an engine warning). Java 25 is only needed to build or test outside Docker.
+Prerequisites: Docker. Node 22.22.2 or later only for frontend development (jsdom and React Router declare that minimum; older 22.x installs with an engine warning), Java 25 only to build or test outside Docker.
 
 ```bash
 cp .env.example .env              # set all the passwords and JWT_SECRET (openssl rand -base64 48); LLM_API_KEY is optional
-docker compose up -d --build      # Postgres + API on http://localhost:8080 (Flyway seeds 3 users, 10 instruments)
+docker compose up -d --build --wait
+# http://localhost:8080: the web app, the API under /api, Swagger UI (Flyway seeds 3 users, 10 instruments)
+```
 
+Only nginx is published. The API and the database aren't reachable from the host. [DEPLOYMENT.md](DEPLOYMENT.md) covers the environment variables, the database roles, backups, TLS and the single-instance limits.
+
+Frontend development with hot reload (against the stack above, or against the API run from source):
+
+```bash
 cd frontend
 npm ci                            # .npmrc already disables install scripts
-npm run dev                       # dashboard on http://localhost:5173 (proxies /api to :8080)
+npm run dev                       # http://localhost:5173, proxies /api to :8080
 npm test                          # Vitest + Testing Library, no backend needed
 ```
 
 Other commands:
 - Run tests: `./mvnw verify`.
-- Run the API from source: `docker compose up -d db`, then `./mvnw spring-boot:run`.
+- Run the API from source: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db` (publishes PostgreSQL on 127.0.0.1), then `./mvnw spring-boot:run`.
 - Run the Postman suite: `newman run postman/FolioTrack.postman_collection.json -e postman/FolioTrack.local.postman_environment.json` (add `--env-var adminPassword=…` if your `ADMIN_PASSWORD` differs from `.env.example`).
 - Log in on the dashboard: the seeded users (alice, bob, charlie) have no password, so register a new account. The admin is `ADMIN_EMAIL`/`ADMIN_PASSWORD` from `.env`.
 
@@ -424,7 +448,8 @@ In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`, or Git
 - **The migration role has `CREATEROLE`.** Migration V3 creates and alters the read-only role, and V3 can't be changed. On PG16 that attribute only reaches roles the migration role holds `ADMIN OPTION` on (just `foliotrack_readonly`), but it can still create new, privilege-less roles. The app never uses this login.
 - **`DB_READONLY_USER` must be `foliotrack_readonly`.** V3 hard-codes the name; the bootstrap script refuses anything else.
 - **A fresh database logs a V3 warning.** Flyway prints `no privileges could be revoked for "set_config"` while applying V3 as the migration role. It is expected and harmless: the bootstrap already did that REVOKE as the superuser.
-- **The frontend is outside Sonar's scope, and CI doesn't run its tests yet.** The scan covers `src/main` only, so all coverage numbers are backend-only. CI only checks that the frontend builds; `npm test` runs locally (wiring it into CI is Phase U6).
+- **The frontend is outside Sonar's scope.** The scan covers `src/main` only, so all coverage numbers are backend-only. CI runs the frontend tests and audit, but it doesn't measure their coverage.
+- **The stack is single-instance, and TLS terminates outside it.** See [DEPLOYMENT.md](DEPLOYMENT.md). No deployment has been performed.
 - **The frontend bundle is one 711 kB chunk (210 kB gzipped), mostly Recharts,** so Vite prints a chunk-size warning. Splitting the chart into a lazy-loaded chunk would remove it; at this scale it isn't worth the extra code.
 - **The frontend has been checked in Chrome and Edge only.** Firefox and Safari weren't tested. The money parsing doesn't depend on browser-specific JSON features, so they should behave the same.
 - **The README screenshots show the old dashboard.** They predate the Phase U5 redesign.

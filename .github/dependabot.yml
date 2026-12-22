@@ -1,0 +1,69 @@
+# Weekly dependency update PRs. Every PR goes through the full CI (tests, audit, smoke test), but Sonar is skipped
+# for Dependabot because GitHub doesn't give it the SONAR_TOKEN secret (see ci.yml).
+# Related updates are grouped so a weekly run doesn't flood the PR list, and each ecosystem has an open-PR limit.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      spring:
+        patterns: ["org.springframework*", "org.springdoc*"]
+      test:
+        patterns: ["org.junit*", "org.mockito*", "org.testcontainers*", "org.assertj*"]
+      build-plugins:
+        patterns: ["org.apache.maven.plugins*", "org.jacoco*", "org.sonarsource.scanner.maven*"]
+    # JSqlParser is deliberately in no group, so an upgrade always arrives as its own PR: SqlValidator's safety
+    # depends on how that exact version parses SQL (see the comment in pom.xml).
+    ignore:
+      # The spec fixes Spring Boot 3.5.x (not 4.x)
+      - dependency-name: "org.springframework.boot:spring-boot-starter-parent"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      react:
+        patterns: ["react", "react-dom", "react-is", "react-router"]
+      build:
+        patterns: ["vite", "@vitejs/*", "tailwindcss", "@tailwindcss/*"]
+      test:
+        patterns: ["vitest", "jsdom", "@testing-library/*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Updates both the pinned commit SHA and its "# vX.Y.Z" comment
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in the Dockerfiles (tag and digest are updated together)
+  - package-ecosystem: docker
+    directories: ["/", "/frontend"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # Java 25, PostgreSQL 16 and Node 22 are fixed choices; take patch and minor updates within them only
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+
+  # The postgres image in docker-compose.yml
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

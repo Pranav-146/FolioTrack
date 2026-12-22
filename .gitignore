@@ -1,5 +1,7 @@
-# Secrets
+# Secrets: .env and any variant of it; only the placeholder template is committed
 .env
+.env.*
+!.env.example
 
 # Build output
 target/
@@ -15,8 +17,13 @@ target/
 
 # Logs / OS
 *.log
+logs/
 .DS_Store
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
+
+# Test coverage output
+coverage/
+frontend/coverage/

@@ -30,6 +30,7 @@ A backend-first web app where a user holds cash and stocks, places buy/sell mark
 - Use NUMERIC/BigDecimal for money everywhere, never double. Be ready to explain why.
 
 ## REST API
+The `/api/users/{id}/...` paths below are the original design. Addendum A replaced them with `/api/me/...`, where the user comes from the token.
 - GET    /api/users/{id}/portfolio       -> cash, holdings with current value, unrealized P&L per holding and total
 - POST   /api/users/{id}/orders          -> body {symbol, side, quantity}; executes market order at current price
 - GET    /api/users/{id}/orders          -> order history (paginated)
@@ -85,7 +86,7 @@ DAY 1 - Core backend
 DAY 2 - Features and polish
   Phase 5: GenAI ask feature: views, read-only role, validator + tests, LLM client interface + implementation, summarization.
   Phase 6: Dockerfile, full docker-compose, GitHub Actions + JaCoCo + SonarCloud.
-  Phase 7 (only if time): minimal React dashboard (portfolio table, order form, ask box).
+  Phase 7 (only if time): minimal React dashboard (portfolio table, order form, ask box). Built in Phase 7; replaced by the Phase U5 redesign.
   Phase 8: README (overview, architecture diagram in Mermaid, setup, API table, design decisions, testing, CI, screenshots), user stories, final cleanup.
 
 ## After each phase, provide
@@ -177,6 +178,12 @@ Each phase is delivered on its own branch with the same phase summary as above.
   - A global lock order: instrument, then users by ascending id.
   - Extra CHECKs and indexes, with EXPLAIN evidence.
   - Recreated `v_my_*` views and `ask-sql-v2.txt`.
+- **Phase U3: Integration test suite.** Test code and README only; no production change. Testcontainers ITs for
+  ten scenarios: concurrent BUYs never overspend and SELLs never oversell; same-key duplicates and replay; full
+  rollback after a real database failure on every order path, then a single retry; seeded random trading checked to
+  the cent against an independent oracle; cross-user access ignored; the read-only role probed live; `app.user_id`
+  isolation on a pooled connection; consistent portfolio reads while prices move; no deadlock between price changes
+  and orders. Key tests mutation-checked; a flake loop over the concurrency and isolation classes.
 - **Phase U4: AI and database security hardening.**
   - Identity only from the token on `/api/me/ask`.
   - A deny-by-default `SqlValidator` over the parsed AST: function, cast, clause and column allowlists; size, nesting and AST limits.
@@ -187,4 +194,28 @@ Each phase is delivered on its own branch with the same phase summary as above.
   - No sensitive data in logs.
   - Adversarial unit and Testcontainers tests, including the database with the validator bypassed.
   - A README privacy section. New prompt files `ask-sql-v3.txt` and `ask-answer-v2.txt`.
-- **Phases U3 to U7** are added here as they are approved.
+- **Phase U5: Frontend redesign.** A routed React single-page app (login and register, dashboard with the
+  performance chart, trade, orders, transactions, instruments with an admin-only price editor, ask), Tailwind CSS.
+  - Money stays exact decimal text in the client: an allowlist of money fields, checked by a contract test against
+    the backend DTOs, and no client-side money arithmetic.
+  - The chart shows only real snapshots, says which window it covers, and never interpolates.
+  - The token is kept in memory only; logout revokes it on the server.
+  - Order keys: a fresh `Idempotency-Key` per new order, reused when the same order is retried after an unknown
+    outcome.
+  - A simulated-trading notice on every page.
+- **Phase U6: DevOps.** No deployment, registry push or cloud resource.
+  - An nginx (unprivileged) frontend image serves the app and proxies the API; it is the only published port.
+    Database and app ports are not published; a dev override publishes the database on 127.0.0.1.
+  - Healthchecks, a memory limit and a restart policy in compose; the client IP forwarded by nginx and trusted only
+    from the private network.
+  - Base images and GitHub Actions pinned by digest and commit SHA; least-privilege CI jobs; frontend tests and
+    `npm audit` in CI; SonarCloud in its own job; a compose smoke test with Newman; Dependabot.
+  - The Jenkinsfile reference updated; `DEPLOYMENT.md`.
+- **Phase U7: Documentation and final cleanup.** Documentation, screenshots and housekeeping only; no code,
+  migration or behaviour change.
+  - A README that says near the top that the platform is simulated, with Mermaid diagrams validated by rendering,
+    and only numbers produced or read in that phase. Older evidence is labelled with the phase it came from.
+  - Fresh screenshots of the current UI; user stories merged to 8, each with its proof; superseded statements in
+    this specification annotated.
+  - A link and anchor check, a secret and personal-data scan of the tracked files and the branch history, and
+    `.gitignore` cleanup.

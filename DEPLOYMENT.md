@@ -28,7 +28,7 @@ Every base image is pinned by tag and digest, so a rebuild gets the same base. D
 2. `app` must then pass `/actuator/health`. Its check has a 90 s start period for Flyway and boot.
 3. `frontend` starts last.
 
-**Measured locally:** from an empty volume, the app was healthy about 10 s after starting, and the whole stack in 32 s. It idled at about 280 MiB of its 768 MiB memory limit.
+**Measured locally (two clean-volume runs):** the app was healthy about 10.5 s after its container started, and it idled at 280–292 MiB of its 768 MiB memory limit. The whole stack was healthy 32 s after `up` with images already built, or 49 s including the image builds.
 
 ## Run it
 

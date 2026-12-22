@@ -8,11 +8,20 @@
 
 | Service | Image | Published | Role |
 |---|---|---|---|
-| `frontend` | `frontend/Dockerfile`: Node builds the app, then `nginxinc/nginx-unprivileged` (uid 101) serves it | `${APP_PORT:-8080}` | The only entry point. Serves the React app (unknown paths fall back to `index.html`) and proxies `/api`, `/actuator/health`, Swagger UI and `/v3/api-docs` to the app |
+| `frontend` | `frontend/Dockerfile`: Node builds the app, then `nginxinc/nginx-unprivileged` 1.31 (mainline, uid 101) serves it | `${APP_PORT:-8080}` | The only entry point. Serves the React app (unknown paths fall back to `index.html`) and proxies `/api`, `/actuator/health`, Swagger UI and `/v3/api-docs` to the app |
 | `app` | `Dockerfile`: Temurin 25 JRE, non-root user | no | Spring Boot API |
 | `db` | `postgres:16-alpine` | no | PostgreSQL 16, data in the `pgdata` volume |
 
-Every base image is pinned by tag and digest, so a rebuild gets the same base. Dependabot proposes updates to both.
+Every base image is pinned by tag and digest, so a rebuild gets the same base. Dependabot proposes updates to both. Both runtime stages also run `apk upgrade`, so Alpine security fixes released after the base image are applied at build time. The cost is that the packages depend on the day of the build, so rebuild regularly.
+
+**Image scan (Trivy 0.77.0, run locally, not in CI):**
+- **Frontend image:** 0 findings in its OS packages.
+- **App image:** 0 findings in its OS packages.
+- **App jar:**
+  - 3 medium;
+  - **2 critical in `spring-webmvc` 6.2.19** (CVE-2026-47884, CVE-2026-47890). Trivy lists the fix only in Spring Framework 7.0.x, i.e. Spring Boot 4, which this project's spec rules out. Spring Boot 3.5.16 is the newest 3.5.x.
+
+`pom.xml` overrides Tomcat, Jackson and pgjdbc to patched releases, which cleared their critical and high findings. Re-scan before any real deployment.
 
 **Startup order:**
 1. `db` must pass `pg_isready`.

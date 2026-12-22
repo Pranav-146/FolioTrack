@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setAccessToken } from '../api.js'
 import { authResponse, EMPTY_HISTORY, EMPTY_PORTFOLIO_TEXT, installFakeApi } from '../test/fakeApi.js'
@@ -74,6 +74,9 @@ describe('dashboard', () => {
     let release
     api.on('GET /api/me/portfolio', () => new Promise((resolve) => (release = resolve)))
     await openDashboard()
+    // The dashboard fetches in an effect, which can run after openDashboard resolves under load: wait for the
+    // request to be made (release assigned) before answering it, instead of assuming it already happened
+    await waitFor(() => expect(release).toBeTypeOf('function'))
     expect(screen.getByText(/loading portfolio/i)).toBeInTheDocument()
     release({ status: 200, body: PORTFOLIO_TEXT })
     expect(await screen.findByRole('table', { name: 'Holdings' })).toBeInTheDocument()

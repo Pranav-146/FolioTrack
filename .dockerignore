@@ -1,12 +1,21 @@
-# Keep secrets, build output and unrelated files out of the build context
+# The backend image needs only .mvn/, mvnw, pom.xml and src/. Keep secrets, build output and everything else out
+# of the build context. (The frontend has its own image and its own frontend/.dockerignore.)
 .env
+.env.*
+!.env.example
 .git/
 target/
+**/node_modules/
+*.log
 .idea/
 .vscode/
 postman/
+scripts/
+docker/
+docs/
+frontend/
 *.md
 Dockerfile
 Jenkinsfile
 .github/
-frontend/
+docker-compose*.yml

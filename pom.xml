@@ -23,6 +23,12 @@
         <!-- Pinned on purpose: SqlValidator's safety depends on how this exact version parses SQL. Any upgrade
              must rerun SqlValidatorTest, including its deny-by-default guard test (see README). -->
         <jsqlparser.version>5.3</jsqlparser.version>
+        <!-- Security patch overrides of versions Spring Boot 3.5.16 (the newest 3.5.x) manages: Trivy flagged
+             critical/high CVEs in Tomcat 10.1.55, Jackson 2.21.4 and pgjdbc 42.7.11, all fixed in these patch
+             releases of the same lines. Drop each override once a Spring Boot 3.5.x release manages that version. -->
+        <tomcat.version>10.1.63</tomcat.version>
+        <jackson-bom.version>2.21.10</jackson-bom.version>
+        <postgresql.version>42.7.15</postgresql.version>
         <jacoco.version>0.8.15</jacoco.version>
         <sonar-maven-plugin.version>5.8.0.7211</sonar-maven-plugin.version>
 

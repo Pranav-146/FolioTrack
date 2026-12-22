@@ -1,4 +1,7 @@
-@import "tailwindcss";
+/* Scan only the app's source for class names. By default Tailwind scans every file under frontend/, so words in the
+   Dockerfile or nginx config comments ("static", "container") would add unused CSS. */
+@import "tailwindcss" source(none);
+@source "../src";
 
 /* Tailwind supplies the design system; these are the only global rules. */
 @layer base {

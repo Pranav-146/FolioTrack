@@ -17,9 +17,23 @@ updates:
         patterns: ["org.apache.maven.plugins*", "org.jacoco*", "org.sonarsource.scanner.maven*"]
     # JSqlParser is deliberately in no group, so an upgrade always arrives as its own PR: SqlValidator's safety
     # depends on how that exact version parses SQL (see the comment in pom.xml).
+    # Majors tied to the Spring Boot 4 line are ignored: the spec fixes Spring Boot 3.5.x, and these would not
+    # start on it (springdoc 3.x failed CI in PR #17 with Boot 4 auto-configuration clashing with Boot 3.5).
     ignore:
       # The spec fixes Spring Boot 3.5.x (not 4.x)
       - dependency-name: "org.springframework.boot:spring-boot-starter-parent"
+        update-types: ["version-update:semver-major"]
+      # Spring Framework 7 / Security 7 and the other Spring 7.x artifacts belong to Spring Boot 4
+      - dependency-name: "org.springframework*"
+        update-types: ["version-update:semver-major"]
+      # springdoc 3.x is built on Spring Boot 4; springdoc 2.x is the Spring Boot 3 line
+      - dependency-name: "org.springdoc*"
+        update-types: ["version-update:semver-major"]
+      # tomcat.version overrides Boot's managed Tomcat; Tomcat 11 (Jakarta EE 11) is the Spring Boot 4 line
+      - dependency-name: "org.apache.tomcat*"
+        update-types: ["version-update:semver-major"]
+      # jackson-bom.version overrides Boot's managed Jackson 2; Jackson 3 is the Spring Boot 4 line
+      - dependency-name: "com.fasterxml.jackson*"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm

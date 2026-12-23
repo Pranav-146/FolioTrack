@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthContext.jsx'
 import SimulatedNotice from '../components/SimulatedNotice.jsx'
 import { buttonSecondary, linkStyle } from '../components/ui.js'
 import { usePendingOrder } from '../trade/PendingOrder.jsx'
+import PageBoundary from './PageBoundary.jsx'
 
 // A confirmed logout discards the unresolved order: the next login may be someone else, and the key is only safe
 // to reuse for the user it was sent for. The user is told to check the order history instead.
@@ -93,7 +94,9 @@ export default function Layout() {
             </Link>
           </div>
         )}
-        <Outlet />
+        <PageBoundary key={pathname}>
+          <Outlet />
+        </PageBoundary>
       </main>
     </div>
   )

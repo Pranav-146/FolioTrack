@@ -14,7 +14,7 @@ class AskRateLimiterTest {
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-20T10:00:00Z"));
     // 3 asks per minute, 5 per day
-    private final AskRateLimiter limiter = new AskRateLimiter(new AskRateLimitProperties(3, 5), clock);
+    private final AskRateLimiter limiter = new AskRateLimiter(new AskRateLimitProperties(3, 5, 100), clock);
 
     @Test
     void allowsThePerMinuteBudgetThenAsksTheUserToWait() {
@@ -66,6 +66,22 @@ class AskRateLimiterTest {
 
         assertThatCode(() -> limiter.check(1L)).doesNotThrowAnyException();
         assertThatCode(() -> limiter.check(1L)).doesNotThrowAnyException();
+    }
+
+    // Documented trade-off (README "Rate limits"): the per-day table counts users for 24 hours, so once it holds
+    // maxTrackedKeys active users, a user who has not asked yet that day is refused until the oldest day window ends.
+    // Users already tracked keep asking within their own budgets.
+    @Test
+    void aFullPerDayTableRefusesNewUsersForUpToADay() {
+        AskRateLimiter small = new AskRateLimiter(new AskRateLimitProperties(3, 5, 2), clock);
+        small.check(1L);
+        small.check(2L);
+        clock.advance(Duration.ofMinutes(2)); // the per-minute entries are over, the per-day ones are not
+
+        RateLimitExceededException e = catchThrowableOfType(RateLimitExceededException.class, () -> small.check(3L));
+
+        assertThat(e.getRetryAfter()).isEqualTo(Duration.ofHours(24).minusMinutes(2));
+        assertThatCode(() -> small.check(1L)).doesNotThrowAnyException();
     }
 
     @Test

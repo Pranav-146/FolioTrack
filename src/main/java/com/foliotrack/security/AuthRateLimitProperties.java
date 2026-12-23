@@ -7,12 +7,14 @@ import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
 
-// foliotrack.rate-limit.*: how many login/register attempts are allowed per window (see AuthRateLimiter)
+// foliotrack.rate-limit.*: how many login/register attempts are allowed per window (see AuthRateLimiter), and how
+// many distinct keys (IPs, emails) each of its limiters may track at once (see RateLimiter)
 @Validated
 @ConfigurationProperties("foliotrack.rate-limit")
 public record AuthRateLimitProperties(
         @NotNull Duration window,
         @Positive int loginPerIp,
         @Positive int loginPerEmail,
-        @Positive int registerPerIp) {
+        @Positive int registerPerIp,
+        @Positive int maxTrackedKeys) {
 }

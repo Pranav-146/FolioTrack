@@ -17,7 +17,7 @@ class AuthRateLimiterTest {
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-19T10:00:00Z"));
     // 4 logins per IP, 2 per email, 2 registrations per IP, per minute
     private final AuthRateLimiter limiter =
-            new AuthRateLimiter(new AuthRateLimitProperties(WINDOW, 4, 2, 2), clock);
+            new AuthRateLimiter(new AuthRateLimitProperties(WINDOW, 4, 2, 2, 100), clock);
 
     // Guessing one account's password from many addresses is still capped by the per-email limit
     @Test
@@ -79,6 +79,41 @@ class AuthRateLimiterTest {
         assertThatThrownBy(() -> limiter.checkRegister("10.0.0.1"))
                 .isInstanceOfSatisfying(RateLimitExceededException.class,
                         ex -> assertThat(ex.getRetryAfter()).isEqualTo(Duration.ofSeconds(45)));
+    }
+
+    // The per-IP check runs first, so one address adds at most loginPerIp emails per window to the per-email table:
+    // filling that table takes about maxTrackedKeys / loginPerIp distinct addresses
+    @Test
+    void oneAddressCannotFillThePerEmailTable() {
+        for (int i = 0; i < 50; i++) {
+            try {
+                limiter.checkLogin("10.0.0.1", "victim" + i + "@example.com");
+            } catch (RateLimitExceededException ignored) {
+                // 4 allowed by the per-IP limit, the rest refused before the email is looked at
+            }
+        }
+
+        // 96 slots of the per-email table are still free for everyone else
+        for (int i = 0; i < 96; i++) {
+            String ip = "10.1." + (i / 4) + "." + (i % 4);
+            String email = "other" + i + "@example.com";
+            assertThatCode(() -> limiter.checkLogin(ip, email)).doesNotThrowAnyException();
+        }
+    }
+
+    // Fail closed when full: a new address is refused, addresses already tracked keep their own budgets
+    @Test
+    void aFullPerIpTableRefusesNewAddressesButNotTrackedOnes() {
+        AuthRateLimiter small = new AuthRateLimiter(new AuthRateLimitProperties(WINDOW, 4, 2, 2, 3), clock);
+        small.checkRegister("10.0.0.1");
+        small.checkRegister("10.0.0.2");
+        small.checkRegister("10.0.0.3");
+        clock.advance(Duration.ofSeconds(20));
+
+        assertThatThrownBy(() -> small.checkRegister("10.0.0.4"))
+                .isInstanceOfSatisfying(RateLimitExceededException.class,
+                        ex -> assertThat(ex.getRetryAfter()).isEqualTo(Duration.ofSeconds(40)));
+        assertThatCode(() -> small.checkRegister("10.0.0.1")).doesNotThrowAnyException();
     }
 
     @Test

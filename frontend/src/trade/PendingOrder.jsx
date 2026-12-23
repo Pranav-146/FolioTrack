@@ -46,17 +46,21 @@ export function PendingOrderProvider({ children }) {
   // Shown only to the user it belongs to (also during the render before the effect above has run)
   const visible = attempt && attempt.userId === userId ? attempt : null
   const unresolved = visible?.phase === 'sending' || visible?.phase === 'unknown'
+  // Kept in memory, whoever is logged in now (after a session expired, nobody is). Used only for the reload warning,
+  // whose text is the browser's own and says nothing about the order.
+  const kept = attempt?.phase === 'sending' || attempt?.phase === 'unknown'
 
-  // A reload or closing the tab would lose the key: let the browser ask first
+  // A reload or closing the tab would lose the key: let the browser ask first. This depends on the kept order, not
+  // on the visible one: after a session expired, a reload of the login page would otherwise lose it silently.
   useEffect(() => {
-    if (!unresolved) return undefined
+    if (!kept) return undefined
     const warn = (event) => {
       event.preventDefault()
       event.returnValue = '' // older browsers need this to show their prompt
     }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [unresolved])
+  }, [kept])
 
   // A new order, or (when the outcome is unknown) the retry of the pending one with its own key and payload
   const submit = useCallback(

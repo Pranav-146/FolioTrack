@@ -219,3 +219,21 @@ Each phase is delivered on its own branch with the same phase summary as above.
     this specification annotated.
   - A link and anchor check, a secret and personal-data scan of the tracked files and the branch history, and
     `.gitignore` cleanup.
+- **Phase U8: Stabilization.** Targeted fixes after an independent review of `main` at `66607d0`; no rewrite.
+  Delivered in two stages, each with a summary.
+  - Stage A, order idempotency (frontend): an interrupted body, a malformed or empty 2xx, or a 2xx that is not an
+    order is an unknown outcome, decided by an explicit flag or shape check, never by the status alone. The key and
+    payload are kept while the outcome is unknown, in memory, bound to the user id, and survive in-app navigation; a
+    different user never sees them. Inputs are locked while sending and while unknown; discarding, logging out and
+    leaving the page warn first. An error on a retry never claims that the first attempt did not execute. The
+    backend idempotency mechanism is unchanged.
+  - Stage A, rate limiter: a strict, concurrency-safe maximum of tracked keys, expired entries removed in amortised
+    constant time, active entries never evicted, counters that cannot overflow, unchanged `Retry-After`. When the
+    table is full of active entries, new keys are refused (429) and the trade-off is documented.
+  - Stage B, `/api/me/ask`: a configurable global concurrency limit and global daily budget beside the per-user
+    limits (a per-user refusal costs no global budget), one overall deadline over both LLM calls, their retries and
+    the query, checked at startup against the proxy timeout, and permits released on every path.
+  - Stage B, deployment: the published port bound to 127.0.0.1 by default; placeholder secrets refused only in an
+    explicit production mode (`FOLIOTRACK_PRODUCTION`).
+  - Stage B: dependency and container scans with applicability of the open Spring advisories; a portfolio allocation
+    chart from backend-computed weights; route-level lazy loading; documentation refreshed from real results.

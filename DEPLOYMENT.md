@@ -8,7 +8,7 @@
 
 | Service | Image | Published | Role |
 |---|---|---|---|
-| `frontend` | `frontend/Dockerfile`: Node builds the app, then `nginxinc/nginx-unprivileged` 1.31 (mainline, uid 101) serves it | `${APP_PORT:-8080}` | The only entry point. Serves the React app (unknown paths fall back to `index.html`) and proxies `/api`, `/actuator/health`, Swagger UI and `/v3/api-docs` to the app |
+| `frontend` | `frontend/Dockerfile`: Node builds the app, then `nginxinc/nginx-unprivileged` 1.31 (mainline, uid 101) serves it | `${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8080}` | The only entry point. Serves the React app (unknown paths fall back to `index.html`) and proxies `/api`, `/actuator/health`, Swagger UI and `/v3/api-docs` to the app |
 | `app` | `Dockerfile`: Temurin 25 JRE, non-root user | no | Spring Boot API |
 | `db` | `postgres:16-alpine` | no | PostgreSQL 16, data in the `pgdata` volume |
 
@@ -33,10 +33,12 @@ Every base image is pinned by tag and digest, so a rebuild gets the same base. D
 ## Run it
 
 ```bash
-cp .env.example .env        # then replace every placeholder (see below)
+cp .env.example .env        # works as it is on your own machine; replace every placeholder anywhere else
 docker compose up -d --build --wait
 # open http://localhost:8080   (Swagger UI: http://localhost:8080/swagger-ui.html)
 ```
+
+**Only this machine can reach it by default.** nginx is published on `127.0.0.1` only. To serve other machines, set `APP_BIND_ADDRESS` (for example `0.0.0.0`, or one interface's address), and put TLS in front (see [Reverse proxy and TLS](#reverse-proxy-and-tls)). The database and the API never get a host port.
 
 **Stop or restart:** `docker compose stop` or `docker compose up -d`. Neither touches the data.
 
@@ -62,20 +64,89 @@ Set these in `.env`, which is gitignored. `.env.example` lists all of them with 
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_CONNECT_TIMEOUT_SECONDS`, `LLM_READ_TIMEOUT_SECONDS` | optional | LLM settings. |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | optional | Token `iss` and `aud`. |
 | `RATE_LIMIT_LOGIN_PER_IP`, `RATE_LIMIT_LOGIN_PER_EMAIL`, `RATE_LIMIT_REGISTER_PER_IP`, `ASK_RATE_LIMIT_PER_MINUTE`, `ASK_RATE_LIMIT_PER_DAY` | optional | Rate limits. |
-| `APP_PORT` | optional | The host port for nginx (default 8080). |
+| `APP_PORT`, `APP_BIND_ADDRESS` | optional | The host port for nginx (default 8080) and the address it is published on (default `127.0.0.1`, this machine only). |
+| `FOLIOTRACK_PRODUCTION` | optional | `true` refuses the `.env.example` placeholders, in both the app and the database container (see [Production mode](#production-mode)). Default `false`. |
+| `ASK_MAX_CONCURRENT`, `ASK_GLOBAL_PER_DAY`, `ASK_DEADLINE_SECONDS`, `ASK_PROXY_READ_TIMEOUT_SECONDS` | optional | Limits shared by all users of `/api/me/ask`: asks at once (4), asks per 24 h (500), one deadline per ask (120 s), and nginx's timeout it is checked against (150 s). See [Timeouts](#timeouts). |
+| `RATE_LIMIT_MAX_TRACKED_KEYS`, `ASK_RATE_LIMIT_MAX_TRACKED_USERS` | optional | The most clients each in-memory limiter tracks at once (10000). When full, new clients get 429 (README, "Rate limits"). |
 | `DB_HOST`, `DB_PORT` | dev only | Used when the API runs from source. Inside compose the app always uses `db:5432`. |
 
-**Placeholders.** `.env.example` holds placeholders. Its `JWT_SECRET` and passwords work, so CI can start the stack, but they are public. Never use them anywhere real.
+**Placeholders.** `.env.example` holds placeholders. Its `JWT_SECRET` and passwords work, so a local run and CI can start the stack unchanged, but they are public. Never use them anywhere real; production mode refuses them.
+
+## Production mode
+
+Set `FOLIOTRACK_PRODUCTION=true` in `.env` for anything other than a local run. Compose passes it to both containers:
+- **Database container:** `docker/db/entrypoint.sh` runs `docker/db/production-check.sh` on **every start**, before PostgreSQL. A placeholder in `POSTGRES_PASSWORD` or any `DB_*_PASSWORD` stops the container, and it keeps failing on each restart. The message names the variables, never the values.
+- **App:** `ProductionSettingsGuard` refuses to start if `JWT_SECRET`, `ADMIN_PASSWORD` or a database password is a placeholder. `AdminBootstrap` refuses to start if **any** ADMIN account in the database still has a placeholder password.
+
+A placeholder is any value from `.env.example`, or anything containing `change-me`, in any case.
+
+**Verified on throwaway stacks (Phase U8):**
+- With `.env.example` values and production mode, the database restarted 8 times in 15 s with the check's error, the app never started, and the volume stayed empty.
+- With the same values and no production mode, the whole stack came up healthy.
+
+The check was first an init script. That did not hold: the container exited, the restart policy started it again, and the image skips init scripts once the data directory exists. So it now runs from the entrypoint.
+
+**What production mode does not see:** the database's own passwords on an existing volume. The checks above read `.env`, but PostgreSQL ignores `POSTGRES_PASSWORD` once the data directory exists, and the role passwords are those the roles script last set. So a volume created with placeholders keeps them, whatever `.env` says now. See the next section.
+
+### Switching an existing volume to production mode
+
+1. **Back up** ([Backups](#backups)).
+2. **Put real values in `.env`** ([Secrets](#secrets)) and set `FOLIOTRACK_PRODUCTION=true`.
+3. **Check what the database really accepts:**
+
+   ```bash
+   docker compose stop app frontend
+   docker compose up -d --wait db
+   docker compose exec -T db sh /foliotrack/production-check.sh --live
+   ```
+
+   `--live` tries every placeholder as a real password login, for the superuser and the three FolioTrack roles. Any login that works is reported as `live-login:<role>`, and the check fails. Each refused attempt leaves a `password authentication failed` line in the PostgreSQL log, which is expected.
+4. **If it fails, set the live passwords from `.env`.** The superuser first (the password goes in as a psql variable, never in the SQL text), then the roles script, which re-sets all three role passwords:
+
+   ```bash
+   docker compose exec -T db sh -c 'printf "%s\n" "ALTER ROLE CURRENT_USER PASSWORD :'"'"'pw'"'"';" | psql -X -q -v ON_ERROR_STOP=1 -v pw="$POSTGRES_PASSWORD" -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   docker compose exec -T db sh /docker-entrypoint-initdb.d/10-foliotrack-roles.sh
+   docker compose exec -T db sh /foliotrack/production-check.sh --live
+   ```
+
+5. **Start the rest:** `docker compose up -d --build --wait`. If an admin account still has a placeholder password, the app stops with that message: rotate it ([below](#rotating-the-admin-password)), then start again.
+
+In Git Bash on Windows, prefix the `exec` lines with `MSYS_NO_PATHCONV=1`.
+
+**Verified (Phase U8)** on a throwaway volume created with placeholders:
+- After step 2, the start check passed, but `--live` failed for all four logins.
+- After step 4, `--live` passed.
+- The app then refused to start because the existing admin had the placeholder password. After the rotation below it started; the new admin could log in (200), and the old account with its old password could not (401).
 
 ## Secrets
 
 - **`JWT_SECRET`:** generate a new one for every environment, for example `openssl rand -base64 48` (48 random bytes). Changing it invalidates every issued token, so everyone must log in again.
 - **Database passwords:** use a long random value for each one. The bootstrap script reads them from the environment and never echoes them.
+- **`ADMIN_PASSWORD`:** 12 characters or more; it only applies when the admin is first created ([Rotating the admin password](#rotating-the-admin-password)).
+- **`LLM_API_KEY`:** optional. Only the app container receives it; the database container gets only the variables it needs.
+- **Never printed.** The production checks name variables, never values. Don't paste `.env` into tickets or chats.
 - **Never committed.** Secrets reach the containers only through `.env` and compose interpolation. They are not in the images; the Phase U6 check searched both images' history and every layer for the values in `.env` and found none.
 
 ## Admin bootstrap
 
-If `ADMIN_EMAIL` and `ADMIN_PASSWORD` are set (the password needs 12 or more characters), the app creates that ADMIN at startup, unless the email is already registered. Restarts don't change an existing account. To rotate the admin password, change it in the database or create a new admin; changing `.env` alone does nothing once the account exists.
+If `ADMIN_EMAIL` and `ADMIN_PASSWORD` are set (the password needs 12 or more characters), the app creates that ADMIN at startup, unless the email is already registered. Restarts don't change an existing account. If the account exists and `ADMIN_PASSWORD` no longer matches its password, the app logs a warning at startup. It never logs either password.
+
+### Rotating the admin password
+
+**Changing `ADMIN_PASSWORD` in `.env` does not change an admin that already exists.** To rotate it, replace the account: bootstrap a new admin, then demote the old one. Demoting also revokes the old account's tokens.
+
+1. Set a new `ADMIN_EMAIL` and a real `ADMIN_PASSWORD` in `.env`.
+2. Demote the old account, with its email in place of `old-admin@example.com`:
+
+   ```bash
+   docker compose stop app
+   docker compose exec -T db sh -c 'printf "%s\n" "UPDATE users SET role = '"'"'USER'"'"', password_hash = NULL, token_version = token_version + 1 WHERE email = lower(trim(:'"'"'old'"'"'));" | psql -X -v ON_ERROR_STOP=1 -v old="$1" -U "$POSTGRES_USER" -d "$POSTGRES_DB"' sh old-admin@example.com
+   docker compose up -d --wait
+   ```
+
+   `UPDATE 1` confirms it. The app logs `Admin account created from ADMIN_EMAIL`.
+
+A NULL password hash means the account can't log in, like the seeded demo users, and its orders and history stay. The old admin keeps working until this point, so there is no time without an admin.
 
 Only an ADMIN may change prices (`PUT /api/instruments/{symbol}/price`). The server enforces this; the web app hiding the control is only a convenience.
 
@@ -109,7 +180,9 @@ docker compose exec -T db sh /docker-entrypoint-initdb.d/10-foliotrack-roles.sh
 docker compose up -d --build
 ```
 
-In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`. Take a backup first (below).
+In Git Bash on Windows, prefix the `exec` line with `MSYS_NO_PATHCONV=1`. Take a backup first (below). An existing volume skips every init script, so in production mode also run the live check ([Switching an existing volume to production mode](#switching-an-existing-volume-to-production-mode)).
+
+**Verified (Phase U8):** a volume created by `main` at `66607d0` (one user, one filled order) was started with the Phase U8 version. Flyway reported the schema up to date at version 9, the same user logged in with the same cash, holding and order, and the Postman collection passed (48 requests, 183 assertions, 0 failed).
 
 **Nothing in this repo deletes the `pgdata` volume.** Only `docker compose down -v` would, and the only place that runs it is CI, against its own throwaway database. Don't run it against a volume you care about.
 
@@ -134,6 +207,8 @@ docker compose exec -T db sh -c 'pg_dumpall -U "$POSTGRES_USER" --roles-only' > 
 
 The app never builds absolute URLs, so it doesn't need to know the outer scheme.
 
+**If the TLS terminator runs on the same host,** keep the default `APP_BIND_ADDRESS=127.0.0.1` and point it at `127.0.0.1:${APP_PORT}`: only the terminator is reachable from outside. Set `APP_BIND_ADDRESS` to another address only for a terminator on another machine, and then firewall that port to it.
+
 **Client IP and rate limits.** The login and register limits are per client IP.
 - **The chain inside the stack:**
   - nginx overwrites `X-Forwarded-For` with the address of whoever connected to it, and drops any forwarding headers the client sent;
@@ -143,7 +218,17 @@ The app never builds absolute URLs, so it doesn't need to know the outer scheme.
 - **With another proxy in front:** nginx would see only that proxy's address, and every user would share one budget. Configure nginx's `real_ip` module (`set_real_ip_from <proxy address>`, `real_ip_header X-Forwarded-For`) so `$remote_addr` is the real client again. Then trust only that proxy.
 - **Docker Desktop:** every request from the host machine reaches nginx from the Docker network's gateway address. In the tests that address was `172.20.0.1` for every host-side client, browser and curl alike. So in local runs, all host clients share one per-IP login and register budget: 20 logins and 10 registrations per minute by default. The Postman collection stays within it (5 register requests, 4 of them counted, and 6 logins per run, with no 429s). Running it three times inside one minute would not.
 
-**Timeouts.** nginx keeps its default 60 s proxy timeouts, except on `/api/me/ask`, which gets 300 s. One ask can make two LLM calls, each with a 60 s read timeout and one retry. Verified with a stub backend that answers after 75 s: `/api/me/ask` returned 200 after 75 s, and `/api/me/portfolio` got nginx's 504 at 60 s. An outer proxy needs at least the same timeout on `/api/me/ask`.
+### Timeouts
+
+nginx keeps its default 60 s proxy timeouts, except on `/api/me/ask`, which gets 150 s.
+
+**One ask has one deadline, 120 s by default (`ASK_DEADLINE_SECONDS`).** It covers both LLM calls, their retries and the query. Each step gets only the time left: an HTTP attempt's connect and read timeouts are cut to it, and so are the query's timeouts. With under 1 s left, or under 5 s for a retry, the ask stops with 503.
+
+**Why 120 s:** real Gemini calls took 23–42 s each, and an ask makes two, so 2 × 42 s plus a few seconds for the query is about 90 s. 120 s leaves headroom.
+
+**Checked at startup:** the app refuses to start unless the deadline is at least 10 s below `ASK_PROXY_READ_TIMEOUT_SECONDS` (150 s, nginx's value). So nginx never gives up before the app has answered. If you change nginx's timeout in `frontend/nginx/default.conf`, change that variable too. An outer proxy needs at least 150 s on `/api/me/ask`.
+
+**Measured (Phase U6, with 300 s at the time):** with a stub backend that answers after 75 s, `/api/me/ask` returned 200 after 75 s, and `/api/me/portfolio` got nginx's 504 at 60 s.
 
 ## Single-instance limits
 

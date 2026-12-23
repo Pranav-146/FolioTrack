@@ -1,6 +1,8 @@
 package com.foliotrack.web;
 
 import com.foliotrack.dto.AskResponse;
+import com.foliotrack.exception.AskCapacityExceededException;
+import com.foliotrack.exception.AskDeadlineExceededException;
 import com.foliotrack.exception.LlmBadResponseException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
@@ -9,6 +11,7 @@ import com.foliotrack.exception.RateLimitExceededException;
 import com.foliotrack.service.AskService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -55,6 +58,32 @@ class AskControllerTest {
                 .andExpect(jsonPath("$.rowCount").value(1))
                 .andExpect(jsonPath("$.truncated").value(false))
                 .andExpect(jsonPath("$.answer").value("You have $100,000.00 in cash."));
+    }
+
+    // Phase U8: the global limits are the server's problem, not the client's: 503, with when to come back
+    @Test
+    void aFullSystemIs503WithRetryAfter() throws Exception {
+        when(askService.ask(1L, "q")).thenThrow(new AskCapacityExceededException(
+                "The AI assistant is busy; please try again shortly", Duration.ofMillis(9_001)));
+
+        mockMvc.perform(post(ASK_URL).with(user(1))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\": \"q\"}"))
+                .andExpect(apiError(HttpStatus.SERVICE_UNAVAILABLE, ASK_URL))
+                .andExpect(header().string(HttpHeaders.RETRY_AFTER, "10"))
+                .andExpect(jsonPath("$.message").value("The AI assistant is busy; please try again shortly"));
+    }
+
+    @Test
+    void anAskPastItsDeadlineIs503WithAFixedMessage() throws Exception {
+        when(askService.ask(1L, "q")).thenThrow(new AskDeadlineExceededException());
+
+        mockMvc.perform(post(ASK_URL).with(user(1))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\": \"q\"}"))
+                .andExpect(apiError(HttpStatus.SERVICE_UNAVAILABLE, ASK_URL))
+                .andExpect(header().doesNotExist(HttpHeaders.RETRY_AFTER))
+                .andExpect(jsonPath("$.message").value(AskDeadlineExceededException.MESSAGE));
     }
 
     @Test

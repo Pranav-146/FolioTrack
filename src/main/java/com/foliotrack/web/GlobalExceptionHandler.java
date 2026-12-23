@@ -8,6 +8,8 @@ import com.foliotrack.exception.InvalidCredentialsException;
 import com.foliotrack.exception.InvalidOrderException;
 import com.foliotrack.exception.InvalidPasswordException;
 import com.foliotrack.exception.InvalidRequestException;
+import com.foliotrack.exception.AskCapacityExceededException;
+import com.foliotrack.exception.AskDeadlineExceededException;
 import com.foliotrack.exception.LlmBadResponseException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
@@ -102,6 +104,22 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     // fault. The message is a fixed string (see GeminiLlmClient), never the provider's response.
     @ExceptionHandler(LlmUnavailableException.class)
     public ResponseEntity<Object> handleLlmUnavailable(LlmUnavailableException ex, WebRequest request) {
+        return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, List.of());
+    }
+
+    // /api/me/ask is at its global limit (asks running at once, or the daily budget for all users): the server's
+    // capacity, not the client's request, so 503, with Retry-After rounded up like the 429 above
+    @ExceptionHandler(AskCapacityExceededException.class)
+    public ResponseEntity<Object> handleAskCapacity(AskCapacityExceededException ex, WebRequest request) {
+        long seconds = Math.max(1, (ex.getRetryAfter().toMillis() + 999) / 1000);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds))
+                .body(apiError(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, List.of()));
+    }
+
+    // One ask ran out of its overall time. 503 like an LLM timeout; the fixed message names no step.
+    @ExceptionHandler(AskDeadlineExceededException.class)
+    public ResponseEntity<Object> handleAskDeadline(AskDeadlineExceededException ex, WebRequest request) {
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), request, List.of());
     }
 

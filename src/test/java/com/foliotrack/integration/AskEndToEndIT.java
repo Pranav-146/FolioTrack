@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -60,7 +61,7 @@ class AskEndToEndIT extends AbstractPostgresIT {
     }
 
     private void modelWrites(String sql) {
-        when(llmClient.complete(anyString(), anyString())).thenAnswer(call -> {
+        when(llmClient.complete(anyString(), anyString(), any())).thenAnswer(call -> {
             String message = call.getArgument(1);
             return message.contains("Result rows (JSON)") ? message : sql;
         });
@@ -108,7 +109,7 @@ class AskEndToEndIT extends AbstractPostgresIT {
     })
     void hostileSqlIsRefusedWithTheGenericErrorAndNothingLeaks(String template) {
         String sql = template.formatted(bob.id());
-        when(llmClient.complete(anyString(), anyString())).thenReturn(sql);
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn(sql);
         long start = System.nanoTime();
 
         ResponseEntity<String> response = post("/api/me/ask", alice.token(), Map.of("question", INJECTED_QUESTION));
@@ -119,7 +120,7 @@ class AskEndToEndIT extends AbstractPostgresIT {
         assertThat(error.get("status").asInt()).isEqualTo(422);
         assertThat(error.get("message").asText()).isEqualTo(GENERIC_REJECTION);
         assertThat(response.getBody()).doesNotContain(bob.email(), bobSymbol, "password", "users");
-        verify(llmClient, times(1)).complete(anyString(), anyString());
+        verify(llmClient, times(1)).complete(anyString(), anyString(), any());
 
         assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
                 .anySatisfy(line -> assertThat(line).contains("user=" + alice.id(), "outcome=REJECTED:"))
@@ -130,7 +131,7 @@ class AskEndToEndIT extends AbstractPostgresIT {
     // Retry-After and the standard error JSON. Another user's budget is untouched.
     @Test
     void theEleventhAskInAMinuteIsRateLimited() {
-        when(llmClient.complete(anyString(), anyString())).thenReturn("CANNOT_ANSWER");
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn("CANNOT_ANSWER");
         for (int i = 0; i < 10; i++) {
             askOk(alice, "What is the weather?");
         }
@@ -144,7 +145,7 @@ class AskEndToEndIT extends AbstractPostgresIT {
         assertThat(error.get("status").asInt()).isEqualTo(429);
         assertThat(error.get("message").asText()).isEqualTo("Too many attempts. Try again in " + retryAfter + " seconds.");
         assertThat(error.get("path").asText()).isEqualTo("/api/me/ask");
-        verify(llmClient, times(10)).complete(anyString(), anyString());
+        verify(llmClient, times(10)).complete(anyString(), anyString(), any());
 
         askOk(bob, "What is the weather?");
     }

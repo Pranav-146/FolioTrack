@@ -3,6 +3,7 @@ package com.foliotrack.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foliotrack.repository.UserRepository;
 import com.foliotrack.security.ApiErrorSecurityHandler;
+import com.foliotrack.security.AskLimitsProperties;
 import com.foliotrack.security.AskRateLimitProperties;
 import com.foliotrack.security.AuthRateLimitProperties;
 import com.foliotrack.security.JwtProperties;
@@ -45,7 +46,8 @@ import java.util.Set;
 // access policy, and denials happen in the filter chain where ApiErrorSecurityHandler formats them, instead of
 // as exceptions inside controllers (which GlobalExceptionHandler's catch-all would turn into 500s).
 @Configuration
-@EnableConfigurationProperties({JwtProperties.class, AuthRateLimitProperties.class, AskRateLimitProperties.class})
+@EnableConfigurationProperties({JwtProperties.class, AuthRateLimitProperties.class, AskRateLimitProperties.class,
+        AskLimitsProperties.class})
 public class SecurityConfig {
 
     private static final String LOGOUT_PATH = "/api/auth/logout";

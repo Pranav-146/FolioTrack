@@ -54,6 +54,18 @@ foliotrack:
     # The most distinct users each ask limiter tracks at once. The per-day one keeps a user for 24 hours, so when it
     # is full a user who has not asked yet that day gets 429 for up to 24 hours (see README "Rate limits").
     max-tracked-keys: ${ASK_RATE_LIMIT_MAX_TRACKED_USERS:10000}
+  # /api/me/ask limits shared by ALL users (AskCapacity, AskLimitsProperties); refused = 503 with Retry-After.
+  ask-limits:
+    # Asks running at once; each holds a request thread for up to the deadline
+    max-concurrent: ${ASK_MAX_CONCURRENT:4}
+    # Asks that may start per 24 hours over all users (each costs up to two LLM calls)
+    global-per-day: ${ASK_GLOBAL_PER_DAY:500}
+    # End to end for one ask: both LLM calls, their retries and the query. Real Gemini calls took 23-42 s each, so a
+    # good answer needs up to 2 x 42 + 6 (query) = 90 s; 120 s leaves 30 s for a slow call or one retry.
+    deadline: ${ASK_DEADLINE_SECONDS:120}s
+    # nginx's proxy_read_timeout for /api/me/ask (frontend/nginx/default.conf). The deadline must stay at least 10 s
+    # below it; the app refuses to start otherwise. Change both together.
+    proxy-read-timeout: ${ASK_PROXY_READ_TIMEOUT_SECONDS:150}s
   # Limits on what one ask may cost or return (AskService, ReadOnlyQueryExecutor)
   ask:
     # Server-side statement_timeout for the generated query, set with SET LOCAL on every run

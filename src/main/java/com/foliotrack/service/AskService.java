@@ -3,6 +3,8 @@ package com.foliotrack.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.foliotrack.dto.AskResponse;
+import com.foliotrack.exception.AskCapacityExceededException;
+import com.foliotrack.exception.AskDeadlineExceededException;
 import com.foliotrack.exception.LlmBadResponseException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.foliotrack.exception.NotFoundException;
@@ -12,6 +14,8 @@ import com.foliotrack.exception.RateLimitExceededException;
 import com.foliotrack.llm.LlmClient;
 import com.foliotrack.repository.ReadOnlyQueryExecutor;
 import com.foliotrack.repository.UserRepository;
+import com.foliotrack.security.AskCapacity;
+import com.foliotrack.security.AskLimitsProperties;
 import com.foliotrack.security.AskRateLimiter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +30,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -36,9 +43,11 @@ import java.util.regex.Pattern;
 // No @Transactional here: the query runs in its own read-only transaction on a separate pool (see
 // ReadOnlyQueryExecutor), and we don't want a DB transaction held open while waiting on two LLM calls.
 //
-// Bounded at every step: a per-user rate limit before anything else, a 500-character question (AskRequest), the
-// validator's size limits on the SQL, a 5 s query timeout, at most 100 rows, and at most maxResultBytes of result
-// JSON passed to the second LLM call (and so, in summarized form, to the client).
+// Bounded at every step: a per-user rate limit before anything else, then the global limits (AskCapacity: asks at
+// once, asks per day over all users), a 500-character question (AskRequest), the validator's size limits on the SQL,
+// a 5 s query timeout, at most 100 rows, and at most maxResultBytes of result JSON passed to the second LLM call
+// (and so, in summarized form, to the client). One deadline (foliotrack.ask-limits.deadline) covers the whole ask:
+// each LLM call, with its retries, and the query get only what is left of it.
 //
 // Logging: exactly one line per ask, with the user id, the outcome, a hash and the length of the generated SQL, the
 // row count and the timings. Never the question, the SQL, the rows, the answer or a database error message: they
@@ -65,6 +74,9 @@ public class AskService {
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
     private final AskRateLimiter rateLimiter;
+    private final AskCapacity capacity;
+    private final Duration deadline;
+    private final Clock clock;
     private final int maxResultBytes;
     private final String sqlPrompt;
     private final String answerPrompt;
@@ -72,6 +84,7 @@ public class AskService {
     // Prompts live in versioned resource files: a prompt change is a reviewed diff, and v3 can sit beside v2
     public AskService(LlmClient llmClient, SqlValidator sqlValidator, ReadOnlyQueryExecutor queryExecutor,
                       UserRepository userRepository, ObjectMapper objectMapper, AskRateLimiter rateLimiter,
+                      AskCapacity capacity, AskLimitsProperties limits, Clock clock,
                       @Value("${foliotrack.ask.max-result-bytes:32768}") int maxResultBytes,
                       @Value("classpath:prompts/ask-sql-v3.txt") Resource sqlPrompt,
                       @Value("classpath:prompts/ask-answer-v2.txt") Resource answerPrompt) {
@@ -81,6 +94,9 @@ public class AskService {
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
         this.rateLimiter = rateLimiter;
+        this.capacity = capacity;
+        this.deadline = limits.deadline();
+        this.clock = clock;
         this.maxResultBytes = maxResultBytes;
         this.sqlPrompt = read(sqlPrompt);
         this.answerPrompt = read(answerPrompt);
@@ -101,6 +117,12 @@ public class AskService {
         } catch (RateLimitExceededException e) {
             trace.outcome = "RATE_LIMITED";
             throw e;
+        } catch (AskCapacityExceededException e) {
+            trace.outcome = "CAPACITY";
+            throw e;
+        } catch (AskDeadlineExceededException e) {
+            trace.outcome = "DEADLINE";
+            throw e;
         } catch (RuntimeException e) {
             trace.outcome = "ERROR:" + e.getClass().getSimpleName();
             throw e;
@@ -110,14 +132,23 @@ public class AskService {
     }
 
     private AskResponse answer(long userId, String question, Trace trace) {
-        // Cheapest checks first: an ask over budget, or for an unknown user, costs no LLM call
+        // One deadline for the whole ask, started first: the proxy's timer is already running
+        Deadline until = new Deadline(clock, deadline);
+        // Cheapest checks first: an ask over this user's budget, or for an unknown user, costs no LLM call and none
+        // of the global capacity
         rateLimiter.check(userId);
         if (!userRepository.existsById(userId)) {
             throw new NotFoundException("User not found: " + userId);
         }
+        // Released however the ask ends: answer, exception or deadline
+        try (AskCapacity.Permit ignored = capacity.acquire()) {
+            return answerWithin(userId, question, trace, until);
+        }
+    }
 
+    private AskResponse answerWithin(long userId, String question, Trace trace, Deadline until) {
         long llmStart = System.nanoTime();
-        String sql = extractSql(llmClient.complete(sqlPrompt, question));
+        String sql = extractSql(llmClient.complete(sqlPrompt, question, until.remaining()));
         trace.llmNanos += System.nanoTime() - llmStart;
         if (sql.equals(CANNOT_ANSWER)) {
             return new AskResponse(question, null, 0, false, OUT_OF_SCOPE_ANSWER);
@@ -129,7 +160,7 @@ public class AskService {
         List<Map<String, Object>> rows;
         long dbStart = System.nanoTime();
         try {
-            rows = queryExecutor.run(userId, safeSql);
+            rows = queryExecutor.run(userId, safeSql, until.remaining());
         } catch (DataAccessException e) {
             // e.g. the model invented a column, hit the timeout, or (if the validator ever missed something) the
             // read-only role was denied. Only the SQLSTATE is kept: PostgreSQL's message text can quote values.
@@ -148,12 +179,42 @@ public class AskService {
                 Question: %s
                 SQL: %s
                 Result rows (JSON): %s
-                Result truncated: %s""".formatted(question, sql, result.json(), result.truncated()));
+                Result truncated: %s""".formatted(question, sql, result.json(), result.truncated()), until.remaining());
         trace.llmNanos += System.nanoTime() - llmStart;
         return new AskResponse(question, sql, result.rowCount(), result.truncated(), answer);
     }
 
     private record Result(String json, int rowCount, boolean truncated) {
+    }
+
+    // The end of one ask's time. remaining() is what the next step may use; under one second the ask stops with the
+    // deadline error before that step starts (and no timeout of 0, meaning "none", is ever passed on). The clock is
+    // never read as going backwards, so a wall-clock step back can't give an ask extra time.
+    private static final class Deadline {
+
+        private static final Duration MIN_STEP = Duration.ofSeconds(1);
+
+        private final Clock clock;
+        private final Instant end;
+        private Instant latest;
+
+        Deadline(Clock clock, Duration length) {
+            this.clock = clock;
+            this.latest = clock.instant();
+            this.end = latest.plus(length);
+        }
+
+        Duration remaining() {
+            Instant now = clock.instant();
+            if (now.isAfter(latest)) {
+                latest = now;
+            }
+            Duration left = Duration.between(latest, end);
+            if (left.compareTo(MIN_STEP) < 0) {
+                throw new AskDeadlineExceededException();
+            }
+            return left;
+        }
     }
 
     // Keeps whole rows, in order, while the JSON array stays within maxResultBytes (UTF-8), and at most MAX_ROWS.

@@ -2,6 +2,7 @@ package com.foliotrack.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.foliotrack.exception.AskDeadlineExceededException;
 import com.foliotrack.exception.LlmBadResponseException;
 import com.foliotrack.exception.LlmUnavailableException;
 import com.sun.net.httpserver.HttpExchange;
@@ -46,6 +47,8 @@ class GeminiLlmClientTest {
     private static final String UPSTREAM_BODY_MARKER = "UPSTREAM-BODY-7d1e";
 
     private static final Duration READ_TIMEOUT = Duration.ofMillis(500);
+    // Ample time for one ask: the per-attempt timeouts decide, unless a test says otherwise
+    private static final Duration BUDGET = Duration.ofSeconds(30);
 
     private final ObjectMapper json = new ObjectMapper();
     private final Queue<Reply> replies = new ConcurrentLinkedQueue<>();
@@ -133,7 +136,7 @@ class GeminiLlmClientTest {
                  "usageMetadata": {"totalTokenCount": 42}}
                 """);
 
-        String reply = client().complete(SYSTEM_PROMPT, QUESTION);
+        String reply = client().complete(SYSTEM_PROMPT, QUESTION, BUDGET);
 
         assertThat(reply).isEqualTo("SELECT * FROM v_my_holdings");
         assertThat(requests).hasSize(1);
@@ -153,7 +156,7 @@ class GeminiLlmClientTest {
 
     @Test
     void aMissingApiKeyFailsWithoutCallingGemini() {
-        assertThatThrownBy(() -> client(baseUrl(), " ").complete(SYSTEM_PROMPT, QUESTION))
+        assertThatThrownBy(() -> client(baseUrl(), " ").complete(SYSTEM_PROMPT, QUESTION, BUDGET))
                 .isInstanceOf(LlmUnavailableException.class)
                 .hasMessageContaining("not configured");
         assertThat(requests).isEmpty();
@@ -167,7 +170,7 @@ class GeminiLlmClientTest {
         queue(status, "{\"error\": \"" + UPSTREAM_BODY_MARKER + "\"}");
         queue(200, answer("ok"));
 
-        assertThat(client().complete(SYSTEM_PROMPT, QUESTION)).isEqualTo("ok");
+        assertThat(client().complete(SYSTEM_PROMPT, QUESTION, BUDGET)).isEqualTo("ok");
         assertThat(requests).hasSize(2);
         assertThat(backoffs).hasValue(1);
     }
@@ -177,7 +180,7 @@ class GeminiLlmClientTest {
         queue(503, "{}");
         queue(500, "{}");
 
-        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION));
+        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION, BUDGET));
         assertThat(requests).hasSize(2);
         assertThat(backoffs).hasValue(1);
     }
@@ -189,7 +192,7 @@ class GeminiLlmClientTest {
     void clientErrorsAndRateLimitsAreUnavailableAndNotRetried(int status) {
         queue(status, "{\"error\": \"" + UPSTREAM_BODY_MARKER + "\"}");
 
-        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION));
+        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION, BUDGET));
         assertThat(requests).hasSize(1);
         assertThat(backoffs).hasValue(0);
     }
@@ -207,7 +210,7 @@ class GeminiLlmClientTest {
         });
         long start = System.nanoTime();
 
-        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION));
+        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION, BUDGET));
 
         Duration took = Duration.ofNanos(System.nanoTime() - start);
         assertThat(took).isGreaterThanOrEqualTo(READ_TIMEOUT).isLessThan(Duration.ofSeconds(5));
@@ -242,7 +245,7 @@ class GeminiLlmClientTest {
         queueDelayedAnswer("too late");
         long start = System.nanoTime();
 
-        assertUnavailable(() -> clientWithTimeouts(Duration.ofMillis(300)).complete(SYSTEM_PROMPT, QUESTION));
+        assertUnavailable(() -> clientWithTimeouts(Duration.ofMillis(300)).complete(SYSTEM_PROMPT, QUESTION, BUDGET));
 
         Duration took = Duration.ofNanos(System.nanoTime() - start);
         assertThat(took).isGreaterThanOrEqualTo(Duration.ofMillis(300)).isLessThan(REPLY_DELAY);
@@ -253,8 +256,126 @@ class GeminiLlmClientTest {
     void aReplyWithinTheConfiguredReadTimeoutIsUsed() {
         queueDelayedAnswer("on time");
 
-        assertThat(clientWithTimeouts(Duration.ofSeconds(3)).complete(SYSTEM_PROMPT, QUESTION)).isEqualTo("on time");
+        assertThat(clientWithTimeouts(Duration.ofSeconds(3)).complete(SYSTEM_PROMPT, QUESTION, BUDGET)).isEqualTo("on time");
         assertThat(requests).hasSize(1);
+    }
+
+    // Headers and the start of the body arrive, then the upstream stalls: the timeout must cover the body too, not
+    // only the wait for the headers
+    private void queueHeadersThenStall() {
+        replies.add(exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0); // chunked: the length is not announced
+            OutputStream out = exchange.getResponseBody();
+            out.write("{\"candidates\": [{\"content\": ".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try {
+                releaseSlowReplies.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            out.close();
+        });
+    }
+
+    @Test
+    void aBodyThatStallsAfterTheHeadersIsCutOffAtTheReadTimeout() {
+        queueHeadersThenStall();
+        long start = System.nanoTime();
+
+        Throwable thrown = catchThrowable(() -> client().complete(SYSTEM_PROMPT, QUESTION, BUDGET));
+
+        Duration took = Duration.ofNanos(System.nanoTime() - start);
+        assertThat(thrown).isInstanceOf(LlmUnavailableException.class);
+        assertThat(took).isGreaterThanOrEqualTo(READ_TIMEOUT).isLessThan(Duration.ofSeconds(3));
+    }
+
+    // ---------- Phase U8: the ask's time budget bounds every attempt, body and retries included ----------
+
+    private void queueStalledReply() {
+        replies.add(exchange -> {
+            try {
+                releaseSlowReplies.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            respond(exchange, 200, answer("too late"));
+        });
+    }
+
+    private static Duration timeOf(Runnable call) {
+        long start = System.nanoTime();
+        catchThrowable(call::run);
+        return Duration.ofNanos(System.nanoTime() - start);
+    }
+
+    // The budget is shorter than the read timeout: the attempt ends with the budget, as the deadline error
+    @Test
+    void aStalledBodyIsCutOffWhenTheBudgetRunsOutEvenIfTheReadTimeoutIsLonger() {
+        queueHeadersThenStall();
+        GeminiLlmClient client = clientWithTimeouts(Duration.ofSeconds(5));
+        Duration budget = Duration.ofMillis(1500);
+
+        Throwable thrown = catchThrowable(() -> client.complete(SYSTEM_PROMPT, QUESTION, budget));
+
+        assertThat(thrown).isInstanceOf(AskDeadlineExceededException.class);
+        assertNothingLeaks(thrown);
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void theWholeCallWithAStalledBodyTakesNoLongerThanTheBudget() {
+        queueHeadersThenStall();
+        GeminiLlmClient client = clientWithTimeouts(Duration.ofSeconds(5));
+
+        Duration took = timeOf(() -> client.complete(SYSTEM_PROMPT, QUESTION, Duration.ofMillis(1500)));
+
+        assertThat(took).isGreaterThanOrEqualTo(Duration.ofMillis(1500)).isLessThan(Duration.ofMillis(2500));
+    }
+
+    @Test
+    void stalledHeadersAreCutOffWhenTheBudgetRunsOut() {
+        queueStalledReply();
+        GeminiLlmClient client = clientWithTimeouts(Duration.ofSeconds(5));
+
+        Duration took = timeOf(() -> assertThat(catchThrowable(
+                () -> client.complete(SYSTEM_PROMPT, QUESTION, Duration.ofMillis(1200))))
+                .isInstanceOf(AskDeadlineExceededException.class));
+
+        assertThat(took).isGreaterThanOrEqualTo(Duration.ofMillis(1200)).isLessThan(Duration.ofMillis(2200));
+    }
+
+    @Test
+    void lessThanOneSecondOfBudgetFailsWithoutCallingGemini() {
+        assertThatThrownBy(() -> client().complete(SYSTEM_PROMPT, QUESTION, Duration.ofMillis(999)))
+                .isInstanceOf(AskDeadlineExceededException.class);
+        assertThat(requests).isEmpty();
+    }
+
+    // A retry needs at least MIN_RETRY_BUDGET left; otherwise the first failure is the answer
+    @Test
+    void noRetryWhenTooLittleOfTheBudgetIsLeft() {
+        queue(503, "{}");
+        queue(200, answer("ok"));
+
+        assertUnavailable(() -> client().complete(SYSTEM_PROMPT, QUESTION, Duration.ofSeconds(3)));
+        assertThat(requests).hasSize(1);
+        assertThat(backoffs).hasValue(0);
+    }
+
+    // The retry gets only what is left: a stalled retry ends with the budget, not a fresh read timeout later
+    @Test
+    void theRetryIsBoundedByWhatIsLeftOfTheBudget() {
+        queue(503, "{}");
+        queueStalledReply();
+        GeminiLlmClient client = clientWithTimeouts(Duration.ofSeconds(30));
+
+        Duration took = timeOf(() -> assertThat(catchThrowable(
+                () -> client.complete(SYSTEM_PROMPT, QUESTION, Duration.ofMillis(6000))))
+                .isInstanceOf(AskDeadlineExceededException.class));
+
+        assertThat(requests).hasSize(2);
+        assertThat(took).isGreaterThanOrEqualTo(Duration.ofMillis(6000)).isLessThan(Duration.ofMillis(7500));
     }
 
     // Nothing listening: the request never left this machine, so one retry is safe and cheap
@@ -266,7 +387,7 @@ class GeminiLlmClientTest {
         }
 
         assertUnavailable(() -> client("http://127.0.0.1:" + closedPort + "/v1beta", KEY)
-                .complete(SYSTEM_PROMPT, QUESTION));
+                .complete(SYSTEM_PROMPT, QUESTION, BUDGET));
         assertThat(backoffs).hasValue(1);
     }
 
@@ -290,7 +411,7 @@ class GeminiLlmClientTest {
     void anUnusableAnswerIsABadResponseAndNotRetried(String body) {
         queue(200, body);
 
-        Throwable thrown = catchThrowable(() -> client().complete(SYSTEM_PROMPT, QUESTION));
+        Throwable thrown = catchThrowable(() -> client().complete(SYSTEM_PROMPT, QUESTION, BUDGET));
 
         assertThat(thrown).isInstanceOf(LlmBadResponseException.class)
                 .hasMessage("The AI assistant returned an unusable answer; please try again");
@@ -305,7 +426,7 @@ class GeminiLlmClientTest {
         queue(200, "{\"candidates\": [{\"content\": {\"parts\": [{\"text\": \"SELECT 1\"}]}, "
                 + "\"finishReason\": \"MAX_TOKENS\"}]}");
 
-        assertThat(client().complete(SYSTEM_PROMPT, QUESTION)).isEqualTo("SELECT 1");
+        assertThat(client().complete(SYSTEM_PROMPT, QUESTION, BUDGET)).isEqualTo("SELECT 1");
     }
 
     // ---------- helpers ----------

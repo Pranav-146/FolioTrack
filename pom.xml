@@ -29,6 +29,10 @@
         <tomcat.version>10.1.63</tomcat.version>
         <jackson-bom.version>2.21.10</jackson-bom.version>
         <postgresql.version>42.7.15</postgresql.version>
+        <!-- U8: medium findings with no path to them in this app (no Log4j JSON layout, no MapMessage; ClassUtils is
+             swagger-core's), but fixed in compatible releases, so patched rather than argued away -->
+        <log4j2.version>2.25.6</log4j2.version>
+        <commons-lang3.version>3.18.0</commons-lang3.version>
         <jacoco.version>0.8.15</jacoco.version>
         <sonar-maven-plugin.version>5.8.0.7211</sonar-maven-plugin.version>
 

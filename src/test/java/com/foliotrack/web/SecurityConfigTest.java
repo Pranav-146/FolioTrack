@@ -354,6 +354,28 @@ class SecurityConfigTest {
         verifyNoInteractions(instrumentService);
     }
 
+    // CVE-2026-59414 (Spring Boot): EndpointRequest/PathRequest matchers can miss a path with a trailing slash. This
+    // app uses neither, only string patterns; these pin that a trailing slash (or a doubled one) never gets past a rule.
+    @ParameterizedTest
+    @ValueSource(strings = {PRICE_URL + "/", "/api/instruments/AAPL/price//", "/api/instruments/AAPL//price"})
+    void userCannotUpdateAPriceThroughAnotherSpellingOfThePath(String path) throws Exception {
+        MvcResult result = mockMvc.perform(withToken(put(path), userToken())
+                        .contentType(MediaType.APPLICATION_JSON).content(PRICE_BODY))
+                .andReturn();
+
+        assertThat(result.getResponse().getStatus()).as(path).isIn(400, 403, 404);
+        verifyNoInteractions(instrumentService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {PORTFOLIO_URL + "/", "/api/me//portfolio", "/api/instruments/"})
+    void protectedEndpointWithATrailingOrDoubledSlashStillNeedsAToken(String path) throws Exception {
+        MvcResult result = mockMvc.perform(get(path)).andReturn();
+
+        assertThat(result.getResponse().getStatus()).as(path).isIn(400, 401);
+        verifyNoInteractions(portfolioService, instrumentService);
+    }
+
     @Test
     void adminCanUpdateAPrice() throws Exception {
         when(instrumentService.updatePrice("AAPL", new BigDecimal("230.10")))

@@ -10,8 +10,9 @@ import java.time.Duration;
 //
 // Checked here, so a bad value stops the app at STARTUP instead of turning every ask into a 503:
 //  - zero or negative would fail every call at once (or, for the JDK client, mean "no timeout" in some places);
-//  - above 120 s a single ask could hold a request thread for over four minutes (two calls, each retried once).
-//    Raising that ceiling is a deliberate decision, not an env-var typo.
+//  - above 120 s one attempt alone could outlast the whole ask's deadline (ASK_DEADLINE_SECONDS, which bounds both
+//    calls and their retries together; see AskLimitsProperties). Raising that ceiling is a deliberate decision, not
+//    an env-var typo.
 // No secret is involved, so the messages can show the rejected value.
 @ConfigurationProperties("foliotrack.llm")
 public record LlmTimeoutProperties(Duration connectTimeout, Duration readTimeout) {

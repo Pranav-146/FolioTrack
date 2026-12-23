@@ -1,8 +1,16 @@
 import { useState } from 'react'
-import { NavLink, Outlet } from 'react-router'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { useAuth } from '../auth/AuthContext.jsx'
 import SimulatedNotice from '../components/SimulatedNotice.jsx'
-import { buttonSecondary } from '../components/ui.js'
+import { buttonSecondary, linkStyle } from '../components/ui.js'
+import { usePendingOrder } from '../trade/PendingOrder.jsx'
+import PageBoundary from './PageBoundary.jsx'
+
+// A confirmed logout discards the unresolved order: the next login may be someone else, and the key is only safe
+// to reuse for the user it was sent for. The user is told to check the order history instead.
+export const LOGOUT_WARNING =
+  "An order's outcome is still unknown. Logging out discards its retry key, so after you log in again it can't be " +
+  'retried safely: check your order history first. Log out anyway?'
 
 export const NAV_LINKS = [
   { to: '/', label: 'Dashboard', end: true },
@@ -17,8 +25,14 @@ export const NAV_LINKS = [
 export default function Layout() {
   const { user, isAdmin, signOut } = useAuth()
   const [loggingOut, setLoggingOut] = useState(false)
+  const { attempt, unresolved, forget } = usePendingOrder()
+  const { pathname } = useLocation()
 
   async function handleLogout() {
+    if (unresolved) {
+      if (!window.confirm(LOGOUT_WARNING)) return
+      forget()
+    }
     setLoggingOut(true)
     await signOut() // never throws; the session ends either way
   }
@@ -70,7 +84,19 @@ export default function Layout() {
         <SimulatedNotice />
       </header>
       <main id="main" className="mx-auto max-w-6xl px-4 py-6">
-        <Outlet />
+        {/* The trade form shows the order itself; every other page says it is waiting */}
+        {attempt?.phase === 'unknown' && pathname !== '/trade' && (
+          <div role="alert" className="mb-4 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+            <strong className="font-semibold">An order&apos;s outcome is unknown.</strong> Its retry key is kept until
+            you resolve it.{' '}
+            <Link to="/trade" className={linkStyle}>
+              Review it on the Trade page
+            </Link>
+          </div>
+        )}
+        <PageBoundary key={pathname}>
+          <Outlet />
+        </PageBoundary>
       </main>
     </div>
   )

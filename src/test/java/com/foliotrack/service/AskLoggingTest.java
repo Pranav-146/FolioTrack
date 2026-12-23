@@ -43,6 +43,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
@@ -103,14 +104,14 @@ class AskLoggingTest {
 
     private AskService service(LlmClient llm) {
         return new AskService(llm, new SqlValidator(), queryExecutor, userRepository, new ObjectMapper(),
-                rateLimiter, 32_768,
+                rateLimiter, AskTestLimits.capacity(), AskTestLimits.LIMITS, java.time.Clock.systemUTC(), 32_768,
                 new ClassPathResource("prompts/ask-sql-v3.txt"), new ClassPathResource("prompts/ask-answer-v2.txt"));
     }
 
     @Test
     void aSuccessfulAskLogsOnlyTheOutcomeHashAndTimings() {
-        when(llmClient.complete(anyString(), anyString())).thenReturn(SQL).thenReturn(ANSWER);
-        when(queryExecutor.run(anyLong(), anyString())).thenReturn(List.of(Map.of("sql_marker_alias", ROW_VALUE)));
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn(SQL).thenReturn(ANSWER);
+        when(queryExecutor.run(anyLong(), anyString(), any())).thenReturn(List.of(Map.of("sql_marker_alias", ROW_VALUE)));
 
         service(llmClient).ask(USER_ID, QUESTION);
 
@@ -122,7 +123,7 @@ class AskLoggingTest {
 
     @Test
     void aValidatorRejectionLogsTheRuleButNotTheSql() {
-        when(llmClient.complete(anyString(), anyString())).thenReturn("SELECT sql_marker_col FROM users_secret");
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn("SELECT sql_marker_col FROM users_secret");
 
         Throwable thrown = catchThrowable(() -> service(llmClient).ask(USER_ID, QUESTION));
 
@@ -136,8 +137,8 @@ class AskLoggingTest {
     // PostgreSQL error messages can quote values and names; only the SQLSTATE code is logged
     @Test
     void aDatabaseErrorLogsTheSqlStateOnly() {
-        when(llmClient.complete(anyString(), anyString())).thenReturn(SQL);
-        when(queryExecutor.run(anyLong(), anyString())).thenThrow(new BadSqlGrammarException("ask", SQL,
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn(SQL);
+        when(queryExecutor.run(anyLong(), anyString(), any())).thenThrow(new BadSqlGrammarException("ask", SQL,
                 new SQLException(DB_ERROR, "42P01")));
 
         Throwable thrown = catchThrowable(() -> service(llmClient).ask(USER_ID, QUESTION));

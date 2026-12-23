@@ -29,6 +29,9 @@ spring:
       app_user: ${DB_APP_USER}
 
 foliotrack:
+  # Production mode: refuse to start with .env.example's placeholder secrets (ProductionSettingsGuard, AdminBootstrap).
+  # Off by default so a copied .env.example, the compose stack and CI work as they are. DEPLOYMENT.md, "Secrets".
+  production: ${FOLIOTRACK_PRODUCTION:false}
   jwt:
     # HS256 signing key, at least 32 bytes. Required: the app refuses to start without it. Never committed.
     secret: ${JWT_SECRET}
@@ -43,11 +46,29 @@ foliotrack:
     login-per-ip: ${RATE_LIMIT_LOGIN_PER_IP:20}
     login-per-email: ${RATE_LIMIT_LOGIN_PER_EMAIL:5}
     register-per-ip: ${RATE_LIMIT_REGISTER_PER_IP:10}
+    # The most distinct keys (IPs, emails) each auth limiter tracks at once. When one is full of active windows, new
+    # keys get 429 until the oldest window ends (fail closed; see RateLimiter and README "Rate limits").
+    max-tracked-keys: ${RATE_LIMIT_MAX_TRACKED_KEYS:10000}
   # /api/me/ask budget per user (AskRateLimiter), in memory per instance; over budget = 429 with Retry-After.
   # Each ask costs up to two LLM calls and a query, so a single user or a stolen token can't use up the quota.
   ask-rate-limit:
     per-minute: ${ASK_RATE_LIMIT_PER_MINUTE:10}
     per-day: ${ASK_RATE_LIMIT_PER_DAY:100}
+    # The most distinct users each ask limiter tracks at once. The per-day one keeps a user for 24 hours, so when it
+    # is full a user who has not asked yet that day gets 429 for up to 24 hours (see README "Rate limits").
+    max-tracked-keys: ${ASK_RATE_LIMIT_MAX_TRACKED_USERS:10000}
+  # /api/me/ask limits shared by ALL users (AskCapacity, AskLimitsProperties); refused = 503 with Retry-After.
+  ask-limits:
+    # Asks running at once; each holds a request thread for up to the deadline
+    max-concurrent: ${ASK_MAX_CONCURRENT:4}
+    # Asks that may start per 24 hours over all users (each costs up to two LLM calls)
+    global-per-day: ${ASK_GLOBAL_PER_DAY:500}
+    # End to end for one ask: both LLM calls, their retries and the query. Real Gemini calls took 23-42 s each, so a
+    # good answer needs up to 2 x 42 + 6 (query) = 90 s; 120 s leaves 30 s for a slow call or one retry.
+    deadline: ${ASK_DEADLINE_SECONDS:120}s
+    # nginx's proxy_read_timeout for /api/me/ask (frontend/nginx/default.conf). The deadline must stay at least 10 s
+    # below it; the app refuses to start otherwise. Change both together.
+    proxy-read-timeout: ${ASK_PROXY_READ_TIMEOUT_SECONDS:150}s
   # Limits on what one ask may cost or return (AskService, ReadOnlyQueryExecutor)
   ask:
     # Server-side statement_timeout for the generated query, set with SET LOCAL on every run

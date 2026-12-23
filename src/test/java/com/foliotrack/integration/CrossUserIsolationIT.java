@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -74,7 +75,7 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
     // from Alice's row only, and Bob's from Bob's. Checked on what was sent to the (mocked) summarizer.
     @Test
     void askSeesOnlyTheCallersRows() {
-        when(llmClient.complete(anyString(), anyString()))
+        when(llmClient.complete(anyString(), anyString(), any()))
                 .thenReturn("SELECT symbol, quantity FROM v_my_holdings", "Alice's answer",
                         "SELECT symbol, quantity FROM v_my_holdings", "Bob's answer");
 
@@ -86,7 +87,7 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
         assertThat(json(bobAsk).get("rowCount").asInt()).isEqualTo(1);
 
         ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
-        verify(llmClient, times(4)).complete(anyString(), prompts.capture());
+        verify(llmClient, times(4)).complete(anyString(), prompts.capture(), any());
         String aliceRows = prompts.getAllValues().get(1);
         String bobRows = prompts.getAllValues().get(3);
         assertThat(aliceRows).contains("AAPL").doesNotContain("KO");
@@ -135,7 +136,7 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
     @Test
     void aUsersActivityNeverChangesAnotherUsersData() {
         String bobBefore = bobsView();
-        when(llmClient.complete(anyString(), anyString())).thenReturn("SELECT symbol FROM v_my_holdings", "answer");
+        when(llmClient.complete(anyString(), anyString(), any())).thenReturn("SELECT symbol FROM v_my_holdings", "answer");
 
         filled(placeOrder(alice, "KO", "BUY", 3));
         filled(placeOrder(alice, "AAPL", "SELL", 1));
@@ -163,7 +164,7 @@ class CrossUserIsolationIT extends AbstractPostgresIT {
         // Logout itself changed only the token version, not the portfolio
         assertThat(aliceAfterLogout.replaceAll("\"token_version\": \\d+", ""))
                 .isEqualTo(aliceBefore.replaceAll("\"token_version\": \\d+", ""));
-        verify(llmClient, times(0)).complete(anyString(), anyString());
+        verify(llmClient, times(0)).complete(anyString(), anyString(), any());
     }
 
     // Bob's data as Bob sees it through every user-scoped endpoint, plus his rows in the database

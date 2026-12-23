@@ -234,6 +234,41 @@ class AuthServiceTest {
         verifyNoInteractions(tokenService);
     }
 
+    // ---------- passwordMatches (used at startup to detect an unrotated admin password) ----------
+
+    @Test
+    void passwordMatchesChecksTheStoredHashOfTheNormalizedEmail() {
+        User admin = new User("Administrator", "admin@example.com", BigDecimal.ZERO, passwordEncoder.encode(PASSWORD),
+                Role.ADMIN);
+        when(userRepository.findByNormalizedEmail("admin@example.com")).thenReturn(Optional.of(admin));
+
+        assertThat(authService.passwordMatches(" Admin@Example.com ", PASSWORD)).isTrue();
+        assertThat(authService.passwordMatches("admin@example.com", "something-else")).isFalse();
+    }
+
+    @Test
+    void passwordMatchesIsFalseForUnknownEmailsAndAccountsWithoutAPassword() {
+        when(userRepository.findByNormalizedEmail("nobody@example.com")).thenReturn(Optional.empty());
+        when(userRepository.findByNormalizedEmail("alice@example.com"))
+                .thenReturn(Optional.of(new User("Alice Johnson", "alice@example.com", new BigDecimal("100000.00"))));
+
+        assertThat(authService.passwordMatches("nobody@example.com", PASSWORD)).isFalse();
+        assertThat(authService.passwordMatches("alice@example.com", PASSWORD)).isFalse();
+    }
+
+    @Test
+    void anyAdminHasPasswordLooksAtEveryAdminAndSkipsThoseWithoutAPassword() {
+        User realAdmin = new User("Administrator", "new@example.com", BigDecimal.ZERO,
+                passwordEncoder.encode("a-real-password-7Hq2"), Role.ADMIN);
+        User oldAdmin = new User("Administrator", "old@example.com", BigDecimal.ZERO,
+                passwordEncoder.encode("change-me-admin-password"), Role.ADMIN);
+        User disabledAdmin = new User("Administrator", "gone@example.com", BigDecimal.ZERO, null, Role.ADMIN);
+        when(userRepository.findByRole(Role.ADMIN)).thenReturn(List.of(realAdmin, disabledAdmin, oldAdmin));
+
+        assertThat(authService.anyAdminHasPassword(List.of("change-me", "change-me-admin-password"))).isTrue();
+        assertThat(authService.anyAdminHasPassword(List.of("change-me"))).isFalse();
+    }
+
     // ---------- admin bootstrap ----------
 
     @Test

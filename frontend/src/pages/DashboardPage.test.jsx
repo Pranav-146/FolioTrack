@@ -8,11 +8,11 @@ import { logIn, renderApp } from '../test/renderApp.jsx'
 const PORTFOLIO_TEXT =
   '{"userId":7,"name":"Dana Demo","cashBalance":99438.70,"holdings":[' +
   '{"symbol":"AAPL","name":"Apple Inc.","quantity":3,"avgCost":187.1000,"currentPrice":190.00,' +
-  '"marketValue":570.00,"costBasis":561.30,"unrealizedPnl":8.70},' +
+  '"marketValue":570.00,"costBasis":561.30,"unrealizedPnl":8.70,"weightPercent":0.57},' +
   '{"symbol":"KO","name":"Coca-Cola","quantity":10,"avgCost":61.2345,"currentPrice":60.00,' +
-  '"marketValue":600.00,"costBasis":612.35,"unrealizedPnl":-12.35}],' +
+  '"marketValue":600.00,"costBasis":612.35,"unrealizedPnl":-12.35,"weightPercent":0.60}],' +
   '"totalMarketValue":1170.00,"totalCostBasis":1173.65,"totalUnrealizedPnl":-3.65,' +
-  '"totalValue":100608.70,"totalRealizedPnl":25.00}'
+  '"totalValue":100608.70,"totalRealizedPnl":25.00,"cashWeightPercent":98.84}'
 
 let api
 
@@ -54,6 +54,17 @@ describe('dashboard', () => {
     expect(aapl).toHaveTextContent('+$8.70')
     // Totals come from the server, not summed in the browser
     expect(within(table).getByRole('row', { name: /total/i })).toHaveTextContent('$1,173.65')
+  })
+
+  it('shows the allocation from the server weights, largest first', async () => {
+    await openDashboard()
+    const allocation = await screen.findByRole('list', { name: 'Allocation' })
+    const items = within(allocation).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      expect.stringContaining('98.84 %'),
+      expect.stringContaining('0.60 %'),
+      expect.stringContaining('0.57 %'),
+    ])
   })
 
   it('invites a first trade when there are no holdings', async () => {

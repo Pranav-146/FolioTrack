@@ -171,6 +171,8 @@ The LLM writes SQL, so every layer assumes the one before it can fail. Each laye
 
 That is **about 269 s (4.5 min)** in theory. A typical ask is two LLM calls and a millisecond query. In general the worst case is 2 × (2 × (connect + read) + 0.6) + 8 s, so the 120 s read-timeout ceiling would allow about 509 s.
 
+*Superseded in Phase U8:* the sum above is no longer the bound. One deadline per ask (`ASK_DEADLINE_SECONDS`, 120 s) now covers both LLM calls, their retries and the query, and each step gets only the time left: every HTTP attempt's connect and read timeouts, and the query's `statement_timeout` and JDBC timeout, are cut to it. A retry needs 5 s left; with under 1 s left the ask stops with `503`. 120 s comes from the measured 23–42 s per call: 2 × 42 s plus a few seconds for the query is about 90 s. At startup the app checks the deadline is at least 10 s below nginx's timeout for `/api/me/ask`, now 150 s instead of 300 s. A stub that sends headers and then stalls the body is cut off at the deadline (`GeminiLlmClientTest`).
+
 *JSqlParser is pinned* (`jsqlparser.version` in `pom.xml`). The validator's safety depends on how it parses SQL, so **any upgrade must rerun the full `SqlValidatorTest`**. Its deny-by-default guard test feeds constructs that are not on the allowlist and expects each to be refused: if a new parser version makes one of them pass, the upgrade has allowed something by default.
 
 ## CORS allowlist

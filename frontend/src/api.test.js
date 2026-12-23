@@ -183,6 +183,77 @@ describe('responses', () => {
   })
 })
 
+// A response whose status line and headers arrived but whose body did not (the connection dropped mid-body)
+function replyWithBrokenBody(status) {
+  fetchMock.mockResolvedValueOnce({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(),
+    text: () => Promise.reject(new TypeError('network error')),
+  })
+}
+
+const ORDER_TEXT = '{"id":11,"symbol":"AAPL","side":"BUY","quantity":3,"priceAtExecution":190.00,"status":"FILLED"}'
+
+// U8 regression: an order whose answer could not be read must never look like "not placed"
+describe('order outcomes', () => {
+  const ORDER = { symbol: 'AAPL', side: 'BUY', quantity: 3 }
+
+  it('accepts a complete order answer', async () => {
+    reply(201, ORDER_TEXT)
+    await expect(placeOrder(ORDER, 'k')).resolves.toMatchObject({ id: 11, status: 'FILLED' })
+  })
+
+  it('marks a 2xx whose body was cut off as an unknown outcome, keeping the status', async () => {
+    replyWithBrokenBody(201)
+    const error = await placeOrder(ORDER, 'k').catch((e) => e)
+    expect(error).toBeInstanceOf(ApiRequestError)
+    expect(error).toMatchObject({ status: 201, outcomeUnknown: true })
+  })
+
+  it.each([
+    ['malformed JSON', '{"id":11,"status":"FIL'],
+    ['an empty body', ''],
+    ['JSON that is not an order', '{"hello":"world"}'],
+    ['an order without an id', '{"status":"FILLED"}'],
+    ['an order with an unknown status', '{"id":11,"status":"PENDING"}'],
+    ['a JSON array', '[{"id":11,"status":"FILLED"}]'],
+    ['JSON null', 'null'],
+  ])('marks a 201 with %s as an unknown outcome', async (_, text) => {
+    reply(201, text)
+    const error = await placeOrder(ORDER, 'k').catch((e) => e)
+    expect(error).toBeInstanceOf(ApiRequestError)
+    expect(error).toMatchObject({ status: 201, outcomeUnknown: true })
+  })
+
+  it.each([
+    ['no response', () => fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))],
+    ['a 500', () => reply(500, { status: 500, message: 'Boom' })],
+    ['a 503 with a cut-off body', () => replyWithBrokenBody(503)],
+  ])('marks %s as an unknown outcome', async (_, answer) => {
+    answer()
+    await expect(placeOrder(ORDER, 'k')).rejects.toMatchObject({ outcomeUnknown: true })
+  })
+
+  it.each([400, 401, 404, 422])('marks a %i as a definite answer, even when its body is cut off', async (status) => {
+    reply(status, { status, message: 'No' })
+    await expect(placeOrder(ORDER, 'k')).rejects.toMatchObject({ status, outcomeUnknown: false, message: 'No' })
+    replyWithBrokenBody(status)
+    await expect(placeOrder(ORDER, 'k')).rejects.toMatchObject({ status, outcomeUnknown: false })
+  })
+
+  // Other calls keep their behaviour: a GET may answer with an empty body
+  it('still lets other calls return null for an empty 2xx', async () => {
+    reply(200, '')
+    await expect(getPortfolio()).resolves.toBeNull()
+  })
+
+  it('turns a cut-off body on any call into an ApiRequestError instead of a raw TypeError', async () => {
+    replyWithBrokenBody(200)
+    await expect(getPortfolio()).rejects.toBeInstanceOf(ApiRequestError)
+  })
+})
+
 describe('a 401', () => {
   it('ends the session when an authenticated call is refused', async () => {
     const onUnauthorized = vi.fn()

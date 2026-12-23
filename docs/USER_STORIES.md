@@ -2,7 +2,7 @@
 
 Stories for the FolioTrack board, covering the original build and the upgrade (Addendum A in [SPEC.md](../SPEC.md)). Points use the Fibonacci scale (1, 2, 3, 5, 8, 13). **Total: 50 points, all done.**
 
-A story is marked **Done** only where the proof below exists and passed in the Phase U7 run on 2026-12-22: `./mvnw verify` (579 unit and 132 integration tests), `npm test` (156 tests), and Newman and the manual scripts against the compose stack (see [testing.md](testing.md)). Paths are relative to the repository root.
+A story is marked **Done** only where the proof below exists and passed in the Phase U8 run on 2026-12-23: `./mvnw verify` (663 unit and 132 integration tests), `npm test` (206 tests), and Newman against the compose stack. The manual scripts last ran in Phase U7 (see [testing.md](testing.md)). Paths are relative to the repository root.
 
 | # | Story | Points | Status |
 |---|---|---|---|

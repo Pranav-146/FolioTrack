@@ -14,5 +14,8 @@ public record PortfolioResponse(
         // cash + market value of all holdings
         BigDecimal totalValue,
         // Sum of every FILLED SELL's realized P&L: gains and losses already locked in by selling
-        BigDecimal totalRealizedPnl) {
+        BigDecimal totalRealizedPnl,
+        // cashBalance as a percentage of totalValue, to 2 dp; null when totalValue is zero. With the holdings'
+        // weightPercent this is the allocation. Each weight is rounded on its own, so they may sum to 99.99 or 100.01.
+        BigDecimal cashWeightPercent) {
 }

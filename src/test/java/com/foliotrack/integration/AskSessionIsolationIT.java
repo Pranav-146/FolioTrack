@@ -26,6 +26,7 @@ import java.util.concurrent.Callable;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -106,7 +107,7 @@ class AskSessionIsolationIT extends AbstractPostgresIT {
     // exactly the rows that ran for that request.
     @Test
     void interleavedAskRequestsNeverSeeTheOtherUsersRows() throws Exception {
-        when(llmClient.complete(anyString(), anyString())).thenAnswer(call -> {
+        when(llmClient.complete(anyString(), anyString(), any())).thenAnswer(call -> {
             String message = call.getArgument(1);
             return message.contains("Result rows (JSON)") ? message : "SELECT symbol FROM v_my_holdings";
         });

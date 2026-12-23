@@ -16,7 +16,9 @@
 # Changes nothing in the data and nothing in flyway_schema_history. It only creates roles, transfers ownership of
 # existing objects to the migration role, and grants privileges.
 # The body runs in a subshell: the postgres image SOURCES init scripts that aren't executable, and `set -eu` must
-# not leak into its entrypoint. A failure still makes the subshell, and so the container's initialisation, fail.
+# not leak into its entrypoint. A failure makes the subshell, and so the container, exit. MEASURED (U8): the restart
+# policy then starts it again on the half-initialised data directory, where the image skips every init script. The
+# logins are then missing, so the app stops at startup (password authentication failed); re-run this script by hand.
 bootstrap_roles() (
 set -eu
 

@@ -20,6 +20,16 @@ import java.util.Optional;
 // a fresh "IP" per request. Behind a reverse proxy, all traffic would then share the proxy's address; the fix is
 // to configure the proxy as trusted (server.forward-headers-strategy), not to read the header blindly.
 //
+// Each limiter tracks at most maxTrackedKeys keys and, when full of active windows, refuses NEW keys (see RateLimiter).
+// How hard that is to cause, per table, with the default 10 000 keys and one-minute windows:
+//  - per email: the per-IP check runs first, so one address adds at most loginPerIp (20) emails a minute; filling
+//    the table takes about 500 addresses within one minute. Then new emails are refused, known ones still work.
+//  - per IP (login and register): it takes 10 000 distinct client addresses within one minute, i.e. a botnet, or a
+//    single IPv6 network if the app is exposed to IPv6 clients directly (one /64 holds 2^64 addresses). While it is
+//    full, logins and registrations from addresses not yet seen in the last minute are refused.
+// The alternative, letting new keys through untracked, would give whoever fills a table unlimited attempts, so a
+// temporary lockout of new clients is the lesser harm. It lifts as soon as the oldest window ends.
+//
 // In-memory and per instance (see RateLimiter): suitable for this single-instance app only.
 @Component
 public class AuthRateLimiter {
@@ -30,9 +40,10 @@ public class AuthRateLimiter {
 
     public AuthRateLimiter(AuthRateLimitProperties properties, Clock clock) {
         Duration window = properties.window();
-        this.loginByIp = new RateLimiter(properties.loginPerIp(), window, clock);
-        this.loginByEmail = new RateLimiter(properties.loginPerEmail(), window, clock);
-        this.registerByIp = new RateLimiter(properties.registerPerIp(), window, clock);
+        int maxKeys = properties.maxTrackedKeys();
+        this.loginByIp = new RateLimiter("login-per-ip", properties.loginPerIp(), window, clock, maxKeys);
+        this.loginByEmail = new RateLimiter("login-per-email", properties.loginPerEmail(), window, clock, maxKeys);
+        this.registerByIp = new RateLimiter("register-per-ip", properties.registerPerIp(), window, clock, maxKeys);
     }
 
     public void checkLogin(String clientIp, String email) {

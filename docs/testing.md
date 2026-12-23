@@ -21,19 +21,21 @@ The two manual scripts change the data of whatever stack they reach: run them on
 
 ## Results of the latest local run
 
-Run on 2026-12-22 on the `feature/docs` branch (Phase U7), on Windows 11 with Docker Desktop.
+Run on 2026-12-23 on the `feature/stabilization` branch (Phase U8), on Windows 11 with Docker Desktop. Nothing from this branch has been pushed, so it has not run in CI.
 
 | What | Result |
 |---|---|
-| Backend unit + controller tests (`./mvnw verify`, surefire) | 579 tests, 0 failures, 0 errors, 0 skipped (the whole `./mvnw verify` took 3 min 08 s) |
+| Backend unit + controller tests (`./mvnw verify`, surefire) | 663 tests, 0 failures, 0 errors, 0 skipped (the whole `./mvnw verify` took 1 min 52 s) |
 | Backend integration tests (same run, failsafe, PostgreSQL 16 via Testcontainers) | 132 tests, 0 failures, 0 errors, 0 skipped |
-| Frontend tests, Node 22.24.0 (the `.nvmrc` version, digest-pinned `node:22.24.0-alpine` image, sources copied into the container) | 156 tests in 14 files, 0 failures, 6 s |
-| Frontend tests, Node v22.20.0 on the Windows host (below the 22.22.2 that jsdom declares; `npm ci` printed engine warnings) | 156 tests in 14 files, 0 failures |
-| Frontend build (`npm run build`) | succeeds; one JS chunk of 711.27 kB (209.77 kB gzipped), so Vite prints its chunk-size warning |
+| Frontend tests, Node v22.20.0 on the Windows host (below the `.nvmrc` 22.24.0; not re-run in the Node 22.24.0 container) | 206 tests in 17 files, 0 failures |
+| Frontend build (`npm run build`) | succeeds with no chunk-size warning: main chunk 262.72 kB (83.68 kB gzipped), dashboard chunk 423.24 kB (120.23 kB gzipped, the chart library), the other pages 2–7 kB each |
 | `npm audit` | `found 0 vulnerabilities` |
-| Newman, through nginx on the compose stack | 48 requests, 183 assertions, 0 failures (6.6 s, no 429 responses) |
-| `scripts/concurrency-check.sh KO` | PASS: 20 parallel BUYs → 14 FILLED, 6 REJECTED, cash never negative, 14 transactions; 10 parallel copies with one key → 1 order |
-| `scripts/rollback-check.sh KO` | PASS: forced failure on the `transactions` insert → HTTP 500 with cash, holding and order count unchanged, trigger removed; the same-key retry → 201 FILLED, one order |
+| Newman, through nginx on a fresh compose stack | 48 requests, 184 assertions, 0 failures (5.2 s, no 429 responses) |
+| Newman on an existing volume upgraded from `main` (`66607d0`) | 48 requests, 183 assertions, 0 failures (before the allocation weight was added) |
+| Production mode on compose stacks | placeholder secrets keep the database down; an existing volume switched to production with `--live`, password rotation and an admin rotation (see [DEPLOYMENT.md](../DEPLOYMENT.md#production-mode)) |
+| Trivy 0.77.0 on `docker save` tarballs | 0 findings in both images' OS packages; 6 in the app jar (5 advisories), none applicable (see the README, "Dependency advisories") |
+
+**Running `npm test` from Git Bash on Windows** can fail with every test file reporting no tests and `Vitest failed to find the current suite` in `src/test/setup.js`. The same tree passed through `npx vitest run` and through `npm test` from PowerShell, so it is the shell, not the tests. This matches the unexplained Phase U6 failure below. Run the frontend suite from PowerShell or cmd.
 
 ## Coverage
 
@@ -43,10 +45,10 @@ These come from two different tools and are not comparable with each other.
 
 | Report | Instruction | Line | Branch |
 |---|---|---|---|
-| Unit + integration merged (`target/site/jacoco`) | 97.5 % (6261/6420) | 96.9 % (1240/1280) | 86.7 % (496/572) |
-| Unit tests only (`target/site/jacoco-unit`) | 94.8 % (6085/6420) | 93.0 % (1191/1280) | 85.5 % (489/572) |
+| Unit + integration merged (`target/site/jacoco`) | 96.8 % (7137/7373) | 96.1 % (1436/1495) | 85.1 % (572/672) |
+| Unit tests only (`target/site/jacoco-unit`) | 94.1 % (6940/7373) | 92.5 % (1383/1495) | 83.8 % (563/672) |
 
-**SonarCloud, `main` branch** (read from its public API at 2026-12-22 06:40 UTC; analysis of commit `8d75c0f` from 2026-12-22 06:30 UTC). It is fed the merged JaCoCo XML by CI:
+**SonarCloud, `main` branch, Phase U7** (read from its public API at 2026-12-22 06:40 UTC; analysis of commit `8d75c0f` from 2026-12-22 06:30 UTC). It is fed the merged JaCoCo XML by CI:
 
 | Metric | Value |
 |---|---|
@@ -57,7 +59,7 @@ These come from two different tools and are not comparable with each other.
 | Bugs / vulnerabilities / code smells / duplicated lines | 0 / 0 / 0 / 0.0 % |
 | Reliability / security / maintainability ratings | A / A / A |
 
-SonarCloud has not analysed `feature/docs`: nothing from this branch has been pushed. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
+SonarCloud has not analysed `feature/stabilization`: nothing from this branch has been pushed, so its quality gate for the Phase U8 changes is unverified. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
 
 ## What the backend tests cover
 
@@ -75,19 +77,22 @@ SonarCloud has not analysed `feature/docs`: nothing from this branch has been pu
 - **Ask tests:** `AskServiceTest` (hostile generated SQL is never executed; the row and byte caps set `truncated`; the rate limit is checked first), `AskLoggingTest` (no question, SQL, row value, prompt or API key in any log line), `GeminiLlmClientTest` (a real local HTTP server: timeouts, 503 vs 502, a single retry).
 - **Frontend tests** are described in [frontend.md](frontend.md).
 
-## Older evidence, not re-run in Phase U7
+## Older evidence, not re-run in Phase U8
 
 These results were recorded in earlier phases and are kept for the record. They were **not** repeated for this document.
 
 | Evidence | Recorded in | Result then |
 |---|---|---|
+| Frontend tests in the digest-pinned `node:22.24.0-alpine` image (the `.nvmrc` version) | Phase U7 | 156 tests in 14 files, 0 failures, 6 s |
+| `scripts/concurrency-check.sh KO` | Phase U7 | PASS: 20 parallel BUYs → 14 FILLED, 6 REJECTED, cash never negative, 14 transactions; 10 parallel copies with one key → 1 order |
+| `scripts/rollback-check.sh KO` | Phase U7 | PASS: forced failure on the `transactions` insert → HTTP 500 with cash, holding and order count unchanged, trigger removed; the same-key retry → 201 FILLED, one order |
 | Flake loop: the 9 concurrency/isolation IT classes run in 10 separate Maven runs | Phase U3, PR #12 | 570 test executions, 0 failures |
 | Flake loop: the 5 ask/isolation IT classes run 10 times | Phase U4, PR #13 | 530 test executions, 0 failures |
 | Mutation checks on idempotency, V7 rounding, REPEATABLE READ, the instrument `FOR SHARE` | Phase U2, PR #11 | each mutation failed its test (details in [design-decisions.md](design-decisions.md)) |
 | Mutation checks: user-row lock removed; snapshot after commit; basis rounded down; `app.user_id` left set | Phase U3, PR #12 | 20 of 20 SELLs filled against 10 shares; cash debited behind a 5xx; off by one cent; caught only when both `SET LOCAL` and the always-rollback were removed |
 | Mutation checks on the ask path: function allowlist removed; expression and FROM-item `default -> reject` turned into accept; payload cap removed; the question logged | Phase U4, PR #13 | 29, 9, 9, 2 and 4 tests failed respectively |
 | Real Gemini call latency | Phase U4, PR #13 | 23–42 s per call (the reason the read timeout is 60 s) |
-| An unexplained frontend failure | Phase U6, PR #15 | one full `npm test` run failed with all 14 test files reporting no tests. The error text was not captured. It was never reproduced: the 9 runs after it passed. |
+| An unexplained frontend failure | Phase U6, PR #15 | one full `npm test` run failed with all 14 test files reporting no tests. The error text was not captured. It was never reproduced: the 9 runs after it passed. Phase U8 reproduced the same symptom with `npm test` from Git Bash (see above). |
 
 ## Vitest worker start-up timeouts on a slow mount
 

@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import { getPortfolio, getPortfolioHistory } from '../api.js'
+import AllocationChart from '../chart/AllocationChart.jsx'
 import PerformanceChart from '../chart/PerformanceChart.jsx'
 import ErrorMessage from '../components/ErrorMessage.jsx'
 import PageHeading from '../components/PageHeading.jsx'
@@ -24,6 +25,7 @@ export default function DashboardPage() {
         <ErrorMessage error={portfolio.error} title="The portfolio could not be loaded: " />
         {portfolio.data && <Summary portfolio={portfolio.data} />}
         {portfolio.data && <Holdings portfolio={portfolio.data} />}
+        {portfolio.data && <AllocationChart portfolio={portfolio.data} />}
 
         {history.loading && <Loading>Loading history…</Loading>}
         <ErrorMessage error={history.error} title="The value history could not be loaded: " />

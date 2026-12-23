@@ -27,7 +27,10 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 async function openTrade() {
   const { user } = renderApp('/trade')
@@ -124,13 +127,15 @@ describe('the Idempotency-Key on retries', () => {
     expect(second).toBe(first)
   })
 
-  it('reuses the key when the same unchanged order is simply submitted again', async () => {
+  // U8: while the outcome is unknown the form is locked to the pending order; only "Retry" sends, with its key
+  it('allows no new submission while the outcome is unknown, only the retry with the same key', async () => {
     api.on('POST /api/me/orders', { networkError: true })
     const user = await openTrade()
     await fillOrder(user)
     await submit(user)
     await screen.findByRole('alert')
-    await submit(user)
+    expect(screen.getByRole('button', { name: /place order/i })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Retry this order' }))
     await waitFor(() => expect(orderKeys()).toHaveLength(2))
     expect(orderKeys()[1]).toBe(orderKeys()[0])
   })
@@ -166,12 +171,15 @@ describe('the Idempotency-Key on retries', () => {
     expect(orderKeys()[1]).not.toBe(orderKeys()[0])
   })
 
-  it('uses a new key when the order is changed after a failure', async () => {
+  // U8: changing the order first needs an explicit, confirmed discard of the unresolved one
+  it('uses a new key when the order is changed after a discarded failure', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
     api.on('POST /api/me/orders', { networkError: true })
     const user = await openTrade()
     await fillOrder(user)
     await submit(user)
     await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Discard this order' }))
 
     await fillOrder(user, { quantity: '4' })
     await submit(user)

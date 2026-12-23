@@ -10,9 +10,9 @@ A full-stack portfolio and trade-management app: Spring Boot and PostgreSQL behi
 
 The badges show the `main` branch. The coverage badge is SonarCloud's combined figure for the backend (see [Testing](#testing)).
 
-![FolioTrack dashboard with cash, total value, P&L, holdings and the performance chart](docs/screenshots/dashboard.png)
+![FolioTrack dashboard with cash, total value, P&L, holdings, the allocation and the performance chart](docs/screenshots/dashboard.png)
 
-More screenshots: [login](docs/screenshots/login.png) · [filled order](docs/screenshots/trade-filled.png) · [rejected order](docs/screenshots/trade-rejected.png) · [order history](docs/screenshots/orders.png) · [instruments with the admin price control](docs/screenshots/instruments-admin.png) · [ask your portfolio](docs/screenshots/ask.png) (Gemini was unavailable when the screenshots were taken, so it shows the failure message)
+More screenshots: [login](docs/screenshots/login.png) · [filled order](docs/screenshots/trade-filled.png) · [rejected order](docs/screenshots/trade-rejected.png) · [order history](docs/screenshots/orders.png) · [instruments with the admin price control](docs/screenshots/instruments-admin.png) · [ask your portfolio](docs/screenshots/ask.png) (a real Gemini answer, Phase U8)
 
 ## Contents
 
@@ -22,7 +22,7 @@ More screenshots: [login](docs/screenshots/login.png) · [filled order](docs/scr
 
 - **Accounts:** register, log in and log out (BCrypt passwords, stateless 30-minute JWT). Logout revokes every token of the account. Login and registration are rate limited. User-scoped endpoints live under `/api/me` and take the user only from the token.
 - **Orders:** BUY and SELL market orders at the current price, exactly once per `Idempotency-Key`. Orders that fail a business rule are stored as `REJECTED` with a reason.
-- **Portfolio:** cash, holdings, exact cost basis, unrealized and realized P&L, read as one consistent snapshot.
+- **Portfolio:** cash, holdings, exact cost basis, unrealized and realized P&L, read as one consistent snapshot. The allocation (each holding's and the cash's share of the total) is computed by the server.
 - **Performance chart:** built only from real snapshots recorded after registration, filled orders and price changes. Nothing is backfilled.
 - **History:** paginated orders and transactions.
 - **Market simulation:** only an ADMIN can change a price.
@@ -306,29 +306,42 @@ One line each; [docs/design-decisions.md](docs/design-decisions.md) has the full
 - **Exact cost basis**: `holdings.cost_basis` stores the money actually paid, and `avg_cost` is derived from it. Migration V7 reconstructed existing data by replaying every filled order in `(created_at, id)` order and verifying the result, never from rounded `avg_cost × quantity`. *Alternative:* FIFO/LIFO lots (more precise for tax, more than this spec needs).
 - **Database privilege model**: four logins. The superuser bootstraps only, the migration role runs Flyway, the runtime role has DML only, and the read-only role can SELECT the `v_my_*` views only. The app refuses to start as a privileged login. The shape came from an experiment on real PostgreSQL 16 (`PostgresPrivilegeExperimentIT`). *Alternative:* the app as superuser (simplest, unlimited blast radius).
 - **Deny-by-default SQL validator**: the LLM's SQL is parsed into an AST, and anything not on an allowlist of views, columns, functions, casts and clauses is refused. The database role and views are a second line of defence. JSqlParser is pinned in `pom.xml`, and any upgrade must rerun `SqlValidatorTest`. *Alternative:* a keyword blocklist, which misses anything nobody thought to list.
+- **Allocation weights come from the server** (`BigDecimal`, 2 dp, each rounded on its own). They are not nudged to make exactly 100 %, so they can add up to 99.99 or 100.01, and a zero total has no weights at all. *Alternative:* largest-remainder rounding (sums to 100, but shows some holding a share it doesn't have).
 - **Stateless JWT with `token_version`**: HS256 via Spring's OAuth2 resource server. Each request checks the token's version and role against the database, so logout and role changes apply immediately. *Alternative:* a denylist of token ids (per-device logout, but it grows and needs cleanup).
+
+### Order idempotency
+
+One `Idempotency-Key` belongs to one intended order, not to one request.
+
+- **Server:** the key is checked after the user row lock and before any money moves, in the order's own transaction. A repeat with the same payload gets the original order back; a different payload under the same key gets 422. A key never expires.
+- **Browser** (`frontend/src/trade/PendingOrder.jsx`): an order whose outcome is unknown keeps its key and exact payload, so "Retry" is safe. Unknown means no response, a 5xx, or a 2xx whose body is cut off or is not an order (decided by an explicit flag and a shape check, never by the status alone). While it is unknown:
+  - the order form is locked to that order, and the only actions are Retry and Discard (Discard warns that the order may already have been placed);
+  - it survives moving between pages, and a banner on the other pages points back to it;
+  - an error on a retry never claims the first attempt did not execute;
+  - it belongs to the user it was sent for: a different user logging in never sees it, and it is cleared. An expired session keeps it, so the same user can log back in and retry. A confirmed logout discards it.
+- **What no web page can protect:** the key lives in memory only, like the token. A reload, a closed tab or a crash loses it. The page warns before a reload or close while an order is being sent or unknown, whoever is logged in, but the browser can skip that warning. The order history then shows whether the order executed.
 
 ## Testing
 
-Results of the Phase U7 run on 2026-12-22, on this branch. Details, the coverage of each suite and older evidence are in [docs/testing.md](docs/testing.md).
+Results of the Phase U8 run on 2026-12-23, run locally. Details, the coverage of each suite and older evidence are in [docs/testing.md](docs/testing.md).
 
 | Suite | Result |
 |---|---|
-| Backend unit + controller tests (surefire) | 579 tests, 0 failures |
+| Backend unit + controller tests (surefire) | 663 tests, 0 failures |
 | Backend integration tests (failsafe, PostgreSQL 16 via Testcontainers) | 132 tests, 0 failures |
-| Frontend tests (Vitest) | 156 tests in 14 files, 0 failures |
+| Frontend tests (Vitest) | 206 tests in 17 files, 0 failures |
 | `npm audit` | 0 vulnerabilities |
-| Newman through nginx on the compose stack | 48 requests, 183 assertions, 0 failures (6.6 s, no 429 responses) |
+| Newman through nginx on the compose stack | 48 requests, 184 assertions, 0 failures (5.2 s, no 429 responses) |
 
 Coverage comes from two different tools; the numbers are not comparable.
 
 | Tool | Scope | Instruction | Line | Branch |
 |---|---|---|---|---|
-| JaCoCo, local, unit + integration merged | backend `src/main` | 97.5 % (6261/6420) | 96.9 % (1240/1280) | 86.7 % (496/572) |
-| JaCoCo, local, unit tests only | backend `src/main` | 94.8 % (6085/6420) | 93.0 % (1191/1280) | 85.5 % (489/572) |
-| SonarCloud, `main` at `8d75c0f`, read 2026-12-22 06:40 UTC | backend | — | 96.9 % | 86.7 % |
+| JaCoCo, local (Phase U8), unit + integration merged | backend `src/main` | 96.8 % (7137/7373) | 96.1 % (1436/1495) | 85.1 % (572/672) |
+| JaCoCo, local (Phase U8), unit tests only | backend `src/main` | 94.1 % (6940/7373) | 92.5 % (1383/1495) | 83.8 % (563/672) |
+| SonarCloud, `main` at `8d75c0f`, read 2026-12-22 06:40 UTC (Phase U7) | backend | — | 96.9 % | 86.7 % |
 
-SonarCloud's combined coverage figure for `main` is 93.7 %, its quality gate passed, and it reports 0 bugs, 0 vulnerabilities, 0 code smells and 0.0 % duplication. This branch has not been analysed by SonarCloud. The frontend is not part of either tool's coverage.
+SonarCloud's figures are for `main` as of Phase U7: combined coverage 93.7 %, quality gate passed, 0 bugs, 0 vulnerabilities, 0 code smells and 0.0 % duplication. SonarCloud analyses a branch only after it is pushed, so the Phase U8 changes have no SonarCloud result and its quality gate for them is unverified. The frontend is not part of either tool's coverage.
 
 ## CI/CD and Docker
 
@@ -343,7 +356,7 @@ SonarCloud's combined coverage figure for `main` is 93.7 %, its quality gate pas
 
 Actions are pinned to full commit SHAs, each job has `contents: read` only, checkouts don't keep the token, and Dependabot proposes weekly grouped updates.
 
-**Docker.** Three services: `frontend` (nginx, the only published port, 8080), `app` (Spring Boot, non-root JRE image) and `db` (PostgreSQL 16). All have healthchecks, and the base images are pinned by digest. See [DEPLOYMENT.md](DEPLOYMENT.md).
+**Docker.** Three services: `frontend` (nginx, the only published port: 8080 on `127.0.0.1` unless `APP_BIND_ADDRESS` says otherwise), `app` (Spring Boot, non-root JRE image) and `db` (PostgreSQL 16). All have healthchecks, and the base images are pinned by digest. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 **Jenkins (reference only, never run).** The [`Jenkinsfile`](Jenkinsfile) maps the same pipeline to Jenkins stages:
 
@@ -364,6 +377,47 @@ Actions are pinned to full commit SHAs, each job has `contents: read` only, chec
 - **nginx** sets a strict Content-Security-Policy and other security headers. It exposes only `/actuator/health` from Actuator and overwrites `X-Forwarded-For`, so clients can't forge their IP for the rate limits.
 - **CSRF protection is off** because nothing is sent automatically: the API sets no cookies and the token travels only in the `Authorization` header.
 
+### Rate limits
+
+All counted in memory, per instance (see [Known limitations](#known-limitations)). Over a limit: 429 with `Retry-After` and the standard error JSON.
+
+| Limit | Default | Key |
+|---|---|---|
+| Login | 20 per minute; 5 per minute | client IP; normalized email |
+| Register | 10 per minute | client IP |
+| Ask | 10 per minute and 100 per day | user id |
+
+**Guarantees** (`RateLimiter`, tested under 32 threads):
+- **Exact:** never more than the limit in a window, also under concurrency. The clock is read inside the lock and never goes backwards.
+- **Bounded memory:** each limiter tracks at most 10 000 keys (`RATE_LIMIT_MAX_TRACKED_KEYS`, `ASK_RATE_LIMIT_MAX_TRACKED_USERS`). Expired entries are removed in amortised constant time. An active entry is never evicted, since evicting one would reset someone's limit.
+- **When a table is full of active entries, new keys are refused** (429 until the oldest window ends), while keys already tracked are counted as usual. This is the trade-off: whoever fills a table blocks new clients for up to one window. Letting new keys through untracked would instead give whoever fills it unlimited attempts. Filling an auth table takes 10 000 distinct IPs or emails within one minute. The per-day ask table holds a user for 24 hours, so filling it (10 000 different accounts that each asked that day) would block users who haven't asked yet for up to 24 hours.
+
+### Limits on the ask feature
+
+Shared by all users, beside the per-user limits above:
+- **At most 4 asks at once** (`ASK_MAX_CONCURRENT`) and **500 per 24 hours** (`ASK_GLOBAL_PER_DAY`). Over either: 503 with `Retry-After`. A request already refused by its user's own limit costs nothing from the global budget.
+- **One deadline per ask, 120 s** (`ASK_DEADLINE_SECONDS`), over both LLM calls, their retries and the query. Each step gets only the time left: the HTTP connect and read timeouts, the query's `statement_timeout` and its JDBC timeout. A timeout is never 0, which would mean unlimited; with under 1 s left, the ask stops with 503. A retry needs 5 s left.
+- **Measured:** a stub that sends the response headers and then stalls is cut off at the deadline (1.5 s in the test), and is reported as a timeout (503), not as a bad answer.
+- **Checked at startup:** the deadline must be at least 10 s below nginx's 150 s timeout for this endpoint (`ASK_PROXY_READ_TIMEOUT_SECONDS`), so nginx never gives up before the app answers.
+- **Permits are released on every path** (answer, LLM error, deadline, many concurrent asks); the tests check that every permit comes back after each.
+
+### Dependency advisories
+
+Checked against Spring's own advisories (spring.io/security) and a Trivy 0.77.0 scan of `docker save` tarballs of both images, on 2026-12-23. Spring Boot 3.5.16 is the newest open-source 3.5.x, and Spring publishes fixes for Spring Framework 6.2.x and Spring Boot 3.5.x for enterprise support only. So these stay in the scan results; none is suppressed. Spring Boot 4 is out of scope (SPEC).
+
+| Advisory | Trivy / Spring rating | Affected | Applies here? |
+|---|---|---|---|
+| CVE-2026-47884, XsltView SSRF/RCE | critical / medium | Framework ≤ 6.2.19 | **No.** Needs `XsltView` and a `/**` mapping that renders a view without an explicit view name. The app renders no views: every endpoint is a `@RestController` returning JSON. |
+| CVE-2026-47890, SSE view fragments | critical / low | Framework 6.2.0–6.2.19 | **No.** Needs view fragments streamed over Server-Sent Events. The app has no SSE. |
+| CVE-2026-59414, trailing-slash bypass | critical / critical | Boot 3.5.0–3.5.17 | **No.** Concerns matchers built with `EndpointRequest` or `PathRequest`, which the app doesn't use. Tests pin that trailing and doubled slashes never get past an access rule. |
+| CVE-2026-47889, SameSite on Jetty WebFlux | high / medium | Framework 6.2.0–6.2.19 | **No.** WebFlux on Jetty 12 only. The app is Spring MVC on Tomcat and sets no cookies. |
+| CVE-2026-59281, XSS via `EscapedErrors` | medium / medium | Framework ≤ 6.2.19 | **No.** Needs an HTML-escaping `Errors` rendered into a page. Validation errors here are returned as JSON, and the web app renders them as text. |
+| CVE-2026-123889, -123896, -123897, -59451 (published 2026-12-17) | not in the scan / medium–high | Framework 6.2.0–6.2.21 | **No.** They need `AbstractPdfStamperView`, FreeMarker's `SpringTemplateLoader`, a `DataBinder` with direct field access, or a content-versioned static resource chain. The app uses none of these. |
+| Six Spring Security advisories (2026-12-17) | not in the scan | Spring Security 7.0–7.2 | **No.** The app uses 6.5.11. |
+| CVE-2026-49844 (log4j-api), CVE-2025-48924 (commons-lang3) | medium | 2.24.3; 3.17.0 | **Fixed.** Not reachable here, but patched to 2.25.6 and 3.18.0 in `pom.xml`. |
+
+**Image OS packages:** 0 findings in both images.
+
 ### Privacy and the LLM
 
 - **Sent to Google Gemini when you ask a question:**
@@ -381,18 +435,18 @@ Actions are pinned to full commit SHAs, each job has `contents: read` only, chec
 
 - **Single instance.** Login, registration and ask rate limits are counted in memory: they reset on restart and would not be shared between instances.
 - **Short, in-memory sessions.** The web app keeps the token in memory only, so a page refresh logs you out. There are no refresh tokens: a session lasts at most 30 minutes. Logout revokes every token of the account, not just one device.
-- **The ask feature depends on Gemini's free tier,** which can be slow or unavailable (the page then shows a 503 or 502). The worst case for one ask, from the configured timeouts, is about 269 s; nginx allows 300 s for this endpoint only.
-- **Two critical CVEs remain in `spring-webmvc` 6.2.19** (CVE-2026-47884 and CVE-2026-47890, found by a local Trivy scan in Phase U6). They are fixed only in Spring Framework 7.0.9, which needs Spring Boot 4, and the spec fixes Spring Boot 3.5.x. The same scan found 3 medium findings in the jar and none in either image's OS packages.
-- **This branch has not run in CI.** `main` (with Phase U6) passed CI; this documentation branch is verified only locally until it is pushed.
+- **The ask feature depends on Gemini's free tier,** which can be slow or unavailable (the page then shows a 503 or 502). One ask takes at most its 120 s deadline; nginx allows 150 s for this endpoint only.
+- **Open scanner findings in Spring Framework 6.2.19 and Spring Boot 3.5.16** (Trivy: 3 critical, 1 high, 1 medium). None applies to this app ([Dependency advisories](#dependency-advisories)), but they stay open: their fixes are in Spring Boot 4, or in releases for enterprise support only.
+- **A full rate-limit table refuses new clients** (fail closed) for up to one window, or up to 24 hours for the per-day ask limit ([Rate limits](#rate-limits)).
 - **The frontend is outside SonarCloud,** and its test coverage is not measured.
-- **No deployment exists.** TLS, HSTS and any outer proxy are the operator's job. An extra proxy in front of nginx must be configured as trusted, or all clients share one rate-limit budget (see [DEPLOYMENT.md](DEPLOYMENT.md#reverse-proxy-and-tls)).
+- **No deployment exists.** TLS, HSTS and any outer proxy are the operator's job. Placeholder secrets are refused only in production mode (`FOLIOTRACK_PRODUCTION=true`, [DEPLOYMENT.md](DEPLOYMENT.md#production-mode)), so a copied `.env.example` still runs locally. An extra proxy in front of nginx must be configured as trusted, or all clients share one rate-limit budget (see [DEPLOYMENT.md](DEPLOYMENT.md#reverse-proxy-and-tls)).
 - **On Docker Desktop all host clients share one IP** (the Docker network gateway), so they share the login and registration budgets.
 - **`SET` is blocked by the application, not the database.** The validator and the executor refuse stacked statements; `set_config()` is revoked in the database.
 - **Registration reveals whether an email is taken** (409); login does not.
 - **Idempotency keys never expire,** and snapshots are written inline (one row per holder on a price change): fine at this scale.
 - **Average-cost basis,** not FIFO/LIFO tax lots.
 - **Browsers:** the web app was checked in Chrome and Edge only.
-- **The JavaScript bundle is one 711 kB chunk** (210 kB gzipped), so Vite prints a chunk-size warning.
+- **The dashboard's chunk is 423 kB** (120 kB gzipped) because it carries the chart library; it loads right after login. The other pages are loaded on demand, and the main bundle is 263 kB (84 kB gzipped).
 
 ## Project structure
 

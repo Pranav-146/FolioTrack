@@ -1336,7 +1336,7 @@
                   "const p = pm.response.json();",
                   "pm.test(\"Has cash, holdings and totals\", function () {",
                   "    pm.expect(p).to.have.all.keys(\"userId\", \"name\", \"cashBalance\", \"holdings\", \"totalMarketValue\",",
-                  "        \"totalCostBasis\", \"totalUnrealizedPnl\", \"totalValue\", \"totalRealizedPnl\");",
+                  "        \"totalCostBasis\", \"totalUnrealizedPnl\", \"totalValue\", \"totalRealizedPnl\", \"cashWeightPercent\");",
                   "    pm.expect(p.userId).to.eql(Number(pm.collectionVariables.get(\"userId\")));",
                   "    pm.expect(p.holdings).to.be.an(\"array\");",
                   "});",
@@ -1352,6 +1352,7 @@
                   "    pm.expect(p.holdings).to.be.empty;",
                   "    pm.expect(p.totalRealizedPnl).to.eql(0);",
                   "});",
+                  "pm.test(\"All cash means a 100 % cash weight, from the server\", () => pm.expect(p.cashWeightPercent).to.eql(100));",
                   "pm.collectionVariables.set(\"cashBefore\", p.cashBalance);"
                 ]
               }

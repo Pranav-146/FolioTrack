@@ -14,14 +14,11 @@
 
 Every base image is pinned by tag and digest, so a rebuild gets the same base. Dependabot proposes updates to both. Both runtime stages also run `apk upgrade`, so Alpine security fixes released after the base image are applied at build time. The cost is that the packages depend on the day of the build, so rebuild regularly.
 
-**Image scan (Trivy 0.77.0, run locally, not in CI):**
-- **Frontend image:** 0 findings in its OS packages.
-- **App image:** 0 findings in its OS packages.
-- **App jar:**
-  - 3 medium;
-  - **2 critical in `spring-webmvc` 6.2.19** (CVE-2026-47884, CVE-2026-47890). Trivy lists the fix only in Spring Framework 7.0.x, i.e. Spring Boot 4, which this project's spec rules out. Spring Boot 3.5.16 is the newest 3.5.x.
+**Image scan (Trivy 0.77.0, pinned by digest, on `docker save` tarballs, run locally on 2026-12-23, not in CI):**
+- **Frontend image and app image:** 0 findings in their OS packages.
+- **App jar:** 6 findings, 5 advisories, in Spring Framework 6.2.19 and Spring Boot 3.5.16: CVE-2026-47884, CVE-2026-47890 and CVE-2026-59414 (critical), CVE-2026-47889 (high), CVE-2026-59281 (medium). Their open-source fixes are only in Spring Boot 4, which the spec rules out; Spring Boot 3.5.16 is the newest open-source 3.5.x. None applies to this app: the README's "Dependency advisories" checks each against the conditions in Spring's advisory.
 
-`pom.xml` overrides Tomcat, Jackson and pgjdbc to patched releases, which cleared their critical and high findings. Re-scan before any real deployment.
+`pom.xml` overrides Tomcat, Jackson, pgjdbc, Log4j API and Commons Lang to patched releases, which cleared their findings. Re-scan before any real deployment.
 
 **Startup order:**
 1. `db` must pass `pg_isready`.

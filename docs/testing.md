@@ -21,7 +21,18 @@ The two manual scripts change the data of whatever stack they reach: run them on
 
 ## Results of the latest local run
 
-Run on 2026-12-23 on the `feature/stabilization` branch (Phase U8), on Windows 11 with Docker Desktop. Nothing from this branch has been pushed, so it has not run in CI.
+Run on 2026-12-23 on the `feature/stabilization` branch (Phase U8), on Windows 11 with Docker Desktop.
+
+**CI on the same commit** (`7d265d6`, pull request #25, [run 51310707341](https://github.com/Pranav-146/FolioTrack/actions/runs/51310707341), 2026-12-23): all four jobs passed.
+
+| Job | Result |
+|---|---|
+| Backend tests and coverage (2 min 51 s) | 663 unit and controller tests and 132 integration tests, 0 failures, 0 errors, 0 skipped |
+| Frontend tests, build and audit (30 s) | 206 tests in 17 files passed; `npm audit`: 0 vulnerabilities |
+| SonarCloud analysis (51 s) | quality gate passed (see Coverage) |
+| Docker images and API smoke test (1 min 32 s) | Newman: 48 requests, 184 assertions, 0 failures |
+
+The local results follow.
 
 | What | Result |
 |---|---|
@@ -59,7 +70,20 @@ These come from two different tools and are not comparable with each other.
 | Bugs / vulnerabilities / code smells / duplicated lines | 0 / 0 / 0 / 0.0 % |
 | Reliability / security / maintainability ratings | A / A / A |
 
-SonarCloud has not analysed `feature/stabilization`: nothing from this branch has been pushed, so its quality gate for the Phase U8 changes is unverified. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
+**SonarCloud, pull request #25, Phase U8.** This is the analysis of commit `7d265d6` at 2026-12-23 10:37 UTC, read from SonarCloud's public API at 10:40 UTC. "New code" means the pull request's changes against `main`.
+
+| Metric | Value |
+|---|---|
+| Quality gate | Passed |
+| Coverage, whole project (SonarCloud's combined line + branch figure) | 92.7 % |
+| Line / branch coverage, whole project | 96.1 % / 85.1 % |
+| Coverage on new code (gate threshold 80 %) | 88.9 % |
+| Line / branch coverage on new code | 92.8 % / 80.2 % |
+| New bugs / vulnerabilities / code smells / security hotspots | 0 / 0 / 0 / 0 |
+| Duplicated lines on new code | 0.0 % |
+| Reliability / security / maintainability rating on new code | A / A / A |
+
+The Phase U7 SonarCloud figures above are for `main` and are kept for comparison. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
 
 ## What the backend tests cover
 

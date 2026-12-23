@@ -339,9 +339,15 @@ Coverage comes from two different tools; the numbers are not comparable.
 |---|---|---|---|---|
 | JaCoCo, local (Phase U8), unit + integration merged | backend `src/main` | 96.8 % (7137/7373) | 96.1 % (1436/1495) | 85.1 % (572/672) |
 | JaCoCo, local (Phase U8), unit tests only | backend `src/main` | 94.1 % (6940/7373) | 92.5 % (1383/1495) | 83.8 % (563/672) |
-| SonarCloud, `main` at `8d75c0f`, read 2026-12-22 06:40 UTC (Phase U7) | backend | — | 96.9 % | 86.7 % |
+| SonarCloud, pull request #25 at `7d265d6`, analysed 2026-12-23 10:37 UTC (Phase U8) | backend | — | 96.1 % | 85.1 % |
 
-SonarCloud's figures are for `main` as of Phase U7: combined coverage 93.7 %, quality gate passed, 0 bugs, 0 vulnerabilities, 0 code smells and 0.0 % duplication. SonarCloud analyses a branch only after it is pushed, so the Phase U8 changes have no SonarCloud result and its quality gate for them is unverified. The frontend is not part of either tool's coverage.
+The JaCoCo rows come from the local `./mvnw verify`; CI's run of it on the same commit also passed (663 unit and controller tests, 132 integration tests, 0 failures). The SonarCloud row and the figures below come from SonarCloud's analysis of pull request #25, which CI feeds with the merged JaCoCo XML:
+- quality gate passed;
+- combined coverage 92.7 %;
+- on new code: 88.9 % coverage (gate threshold 80 %), 92.8 % line, 80.2 % branch;
+- 0 new bugs, vulnerabilities, code smells and security hotspots, and 0.0 % duplication.
+
+The frontend is not part of either tool's coverage.
 
 ## CI/CD and Docker
 

@@ -9,7 +9,8 @@
 // "<key>" <spaces> : <number> can only ever match a real key and its value, never text inside a string.
 //
 // MONEY_FIELDS must list every BigDecimal field of every response DTO; moneyAllowlist.contract.test.js reads the
-// Java records and fails if one is missing (or listed here without existing).
+// Java records and fails if one is missing (or listed here without existing). Two of them are not money but the
+// allocation weights (percent, 2 dp): exact server decimals too, so they are kept as the server wrote them.
 export const MONEY_FIELDS = Object.freeze([
   // PortfolioResponse
   'cashBalance',
@@ -18,12 +19,14 @@ export const MONEY_FIELDS = Object.freeze([
   'totalUnrealizedPnl',
   'totalValue',
   'totalRealizedPnl',
+  'cashWeightPercent',
   // HoldingResponse (avgCost has four decimals)
   'avgCost',
   'currentPrice',
   'marketValue',
   'costBasis',
   'unrealizedPnl',
+  'weightPercent',
   // OrderResponse
   'priceAtExecution',
   'realizedPnl',

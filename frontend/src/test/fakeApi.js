@@ -54,6 +54,6 @@ export function authResponse(user = USER, token = 'token-1') {
 // Money exactly as the backend writes it: JSON numbers with their scale. Built as text so the scale survives.
 export const EMPTY_PORTFOLIO_TEXT =
   '{"userId":7,"name":"Dana Demo","cashBalance":100000.00,"holdings":[],"totalMarketValue":0.00,' +
-  '"totalCostBasis":0.00,"totalUnrealizedPnl":0.00,"totalValue":100000.00,"totalRealizedPnl":0.00}'
+  '"totalCostBasis":0.00,"totalUnrealizedPnl":0.00,"totalValue":100000.00,"totalRealizedPnl":0.00,"cashWeightPercent":100.00}'
 
 export const EMPTY_HISTORY = { from: '2026-11-20T12:00:00Z', to: '2026-12-20T12:00:00Z', truncated: false, points: [] }

@@ -280,6 +280,37 @@ describe('the pending order belongs to one user', () => {
     expect(screen.getByText(/an order's outcome is unknown/i)).toBeInTheDocument()
   })
 
+  // The kept key is lost on a reload whoever is (or isn't) logged in, so the warning must not depend on a user
+  it('still warns before a reload of the login page after the session expired, showing nothing of the order', async () => {
+    const user = await openTrade()
+    await placeWithUnknownOutcome(user)
+    api.on('GET /api/me/orders', { status: 401, body: { status: 401, message: 'Authentication required' } })
+    await navigate(user, 'Orders')
+    await screen.findByRole('button', { name: 'Log in' })
+
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(screen.queryByText(/outcome is unknown/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/AAPL/)).not.toBeInTheDocument()
+  })
+
+  it('stops warning once a different user has logged in and the order was cleared', async () => {
+    const user = await openTrade()
+    await placeWithUnknownOutcome(user)
+    api.on('GET /api/me/orders', { status: 401, body: { status: 401, message: 'Authentication required' } })
+    await navigate(user, 'Orders')
+    await screen.findByRole('button', { name: 'Log in' })
+    api.on('GET /api/me/orders', { status: 200, body: EMPTY_PAGE })
+    api.on('POST /api/auth/login', { status: 200, body: authResponse(OTHER_USER, 'token-2') })
+    await logIn(user, screen, OTHER_USER.email)
+    await screen.findByRole('heading', { level: 1, name: 'Orders' })
+
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
   it('is never shown to a different user, and is cleared when one logs in', async () => {
     const user = await openTrade()
     await placeWithUnknownOutcome(user)

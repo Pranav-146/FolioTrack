@@ -10,13 +10,17 @@ A full-stack portfolio and trade-management app: Spring Boot and PostgreSQL behi
 
 The badges show the `main` branch. The coverage badge is SonarCloud's combined figure for the backend (see [Testing](#testing)).
 
-![FolioTrack dashboard with cash, total value, P&L, holdings, the allocation and the performance chart](docs/screenshots/dashboard.png)
+## Demo
 
-More screenshots: [login](docs/screenshots/login.png) · [filled order](docs/screenshots/trade-filled.png) · [rejected order](docs/screenshots/trade-rejected.png) · [order history](docs/screenshots/orders.png) · [instruments with the admin price control](docs/screenshots/instruments-admin.png) · [ask your portfolio](docs/screenshots/ask.png) (a real Gemini answer, Phase U8)
+https://github.com/user-attachments/assets/cd3dd743-ce51-48e9-8cbf-7f0c19b7c676
+
+An 81-second silent, captioned video, recorded against the app running locally: creating an account, filled and rejected orders, a partial sell with realized P&L, the allocation and performance chart, order history, and a real Gemini answer with the query that ran (the wait for it is shortened). Nothing needs to be cloned or run to watch it.
+
+More screenshots: [dashboard](docs/screenshots/dashboard.png) · [login](docs/screenshots/login.png) · [filled order](docs/screenshots/trade-filled.png) · [rejected order](docs/screenshots/trade-rejected.png) · [order history](docs/screenshots/orders.png) · [instruments with the admin price control](docs/screenshots/instruments-admin.png) · [ask your portfolio](docs/screenshots/ask.png) (a real Gemini answer, Phase U8)
 
 ## Contents
 
-[Features](#features) · [Architecture](#architecture) · [Tech stack](#tech-stack) · [Quick start](#quick-start) · [Development](#development) · [API](#api) · [Design decisions](#design-decisions) · [Testing](#testing) · [CI/CD and Docker](#cicd-and-docker) · [Security and privacy](#security-and-privacy) · [Known limitations](#known-limitations) · [Project structure](#project-structure) · [Further docs](#further-docs)
+[Demo](#demo) · [Features](#features) · [Architecture](#architecture) · [Tech stack](#tech-stack) · [Quick start](#quick-start) · [Development](#development) · [API](#api) · [Design decisions](#design-decisions) · [Testing](#testing) · [CI/CD and Docker](#cicd-and-docker) · [Security and privacy](#security-and-privacy) · [Known limitations](#known-limitations) · [Project structure](#project-structure) · [Further docs](#further-docs)
 
 ## Features
 

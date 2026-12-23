@@ -1,7 +1,8 @@
 # FolioTrack: database, API and web front end. `docker compose up -d --build` with a .env copied from .env.example.
-# Only the front end (nginx) is published on the host, at http://localhost:${APP_PORT:-8080}. It serves the React app
-# and proxies /api, /actuator/health and Swagger UI to the API. The database and the API are reachable only on the
-# compose network. For DB access from the host (running the API from source, psql) add docker-compose.dev.yml.
+# Only the front end (nginx) is published on the host, at http://localhost:${APP_PORT:-8080}, and by default only on
+# 127.0.0.1: nothing is reachable from the network until APP_BIND_ADDRESS says so (DEPLOYMENT.md). It serves the
+# React app and proxies /api, /actuator/health and Swagger UI to the API. The database and the API are reachable only
+# on the compose network. For DB access from the host (running the API from source, psql) add docker-compose.dev.yml.
 services:
   db:
     # Tag for readability and Dependabot, digest so the image can't change under the same tag
@@ -21,6 +22,9 @@ services:
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       DB_READONLY_USER: ${DB_READONLY_USER:?set DB_READONLY_USER in .env}
       DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?set DB_READONLY_PASSWORD in .env}
+      # true: docker/initdb/05-foliotrack-production-check.sh refuses placeholder passwords (fresh volumes; for an
+      # existing one see DEPLOYMENT.md). Default false, so a copied .env.example works as it is.
+      FOLIOTRACK_PRODUCTION: ${FOLIOTRACK_PRODUCTION:-false}
     # No `ports:`: the database is not reachable from the host or the outside, only from the app on this network
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -51,6 +55,8 @@ services:
       # RemoteIpValve defaults), so the per-IP rate limits see the real client. nginx overwrites the header with
       # the peer address, so clients can't choose their own. Safe because this service publishes no port.
       SERVER_FORWARD_HEADERS_STRATEGY: native
+      # true: the app refuses to start with placeholder secrets (ProductionSettingsGuard). Same value as the db's.
+      FOLIOTRACK_PRODUCTION: ${FOLIOTRACK_PRODUCTION:-false}
     # No `ports:`: only nginx (the frontend service) reaches the API
     healthcheck:
       # busybox wget is in the JRE image; /actuator/health is public and returns only {"status":"UP"}
@@ -71,7 +77,9 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "${APP_PORT:-8080}:8080"
+      # 127.0.0.1 unless APP_BIND_ADDRESS is set (for example 0.0.0.0 behind a firewall or a TLS proxy on another
+      # host). Only this service publishes a port: never the database or the API.
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8080}:8080"
     healthcheck:
       # 127.0.0.1, not localhost: in this image localhost resolves to ::1 first, and nginx listens on IPv4 only
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]

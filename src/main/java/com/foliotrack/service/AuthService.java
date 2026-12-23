@@ -20,6 +20,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 @Service
 public class AuthService {
@@ -107,6 +108,27 @@ public class AuthService {
         userRepository.save(new User("Administrator", normalized, ADMIN_STARTING_CASH, passwordEncoder.encode(password),
                 Role.ADMIN));
         return AdminBootstrapResult.CREATED;
+    }
+
+    // Whether this account's stored password is rawPassword. False for an unknown email and for an account with no
+    // password (the seeded demo users). Used at startup only, to tell whether ADMIN_PASSWORD (or a placeholder) is
+    // what an existing admin really has: bootstrapAdmin never changes an existing account's password.
+    @Transactional(readOnly = true)
+    public boolean passwordMatches(String email, String rawPassword) {
+        return userRepository.findByNormalizedEmail(normalizeEmail(email))
+                .map(User::getPasswordHash)
+                .filter(hash -> hash != null && passwordEncoder.matches(rawPassword, hash))
+                .isPresent();
+    }
+
+    // Whether ANY admin account's stored password is one of the candidates (production mode's startup check for
+    // placeholder passwords: it covers every admin, not only the one named by ADMIN_EMAIL)
+    @Transactional(readOnly = true)
+    public boolean anyAdminHasPassword(List<String> candidates) {
+        return userRepository.findByRole(Role.ADMIN).stream()
+                .map(User::getPasswordHash)
+                .filter(Objects::nonNull)
+                .anyMatch(hash -> candidates.stream().anyMatch(candidate -> passwordEncoder.matches(candidate, hash)));
     }
 
     // Emails are case-insensitive in practice, so they are stored and looked up trimmed and lower-cased (V5's CHECK

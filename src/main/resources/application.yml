@@ -29,6 +29,9 @@ spring:
       app_user: ${DB_APP_USER}
 
 foliotrack:
+  # Production mode: refuse to start with .env.example's placeholder secrets (ProductionSettingsGuard, AdminBootstrap).
+  # Off by default so a copied .env.example, the compose stack and CI work as they are. DEPLOYMENT.md, "Secrets".
+  production: ${FOLIOTRACK_PRODUCTION:false}
   jwt:
     # HS256 signing key, at least 32 bytes. Required: the app refuses to start without it. Never committed.
     secret: ${JWT_SECRET}

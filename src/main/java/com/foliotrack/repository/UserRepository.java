@@ -1,5 +1,6 @@
 package com.foliotrack.repository;
 
+import com.foliotrack.domain.Role;
 import com.foliotrack.domain.User;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -51,4 +52,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Modifying
     @Query("UPDATE User u SET u.tokenVersion = u.tokenVersion + 1 WHERE u.id = :id")
     int incrementTokenVersion(Long id);
+
+    // Startup check only (AdminBootstrap): the admins, to look for a placeholder password among them
+    List<User> findByRole(Role role);
 }

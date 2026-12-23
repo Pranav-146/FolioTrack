@@ -33,8 +33,8 @@
              swagger-core's), but fixed in compatible releases, so patched rather than argued away -->
         <log4j2.version>2.25.6</log4j2.version>
         <commons-lang3.version>3.18.0</commons-lang3.version>
-        <jacoco.version>0.8.15</jacoco.version>
-        <sonar-maven-plugin.version>5.8.0.7211</sonar-maven-plugin.version>
+        <jacoco.version>0.8.16</jacoco.version>
+        <sonar-maven-plugin.version>5.9.0.7382</sonar-maven-plugin.version>
 
         <!-- SonarCloud project; the token comes from the SONAR_TOKEN env var, never from this file -->
         <sonar.organization>pranav-146</sonar.organization>

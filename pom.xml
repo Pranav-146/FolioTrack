@@ -19,7 +19,7 @@
 
     <properties>
         <java.version>25</java.version>
-        <springdoc.version>2.8.17</springdoc.version>
+        <springdoc.version>2.10.2</springdoc.version>
         <!-- Pinned on purpose: SqlValidator's safety depends on how this exact version parses SQL. Any upgrade
              must rerun SqlValidatorTest, including its deny-by-default guard test (see README). -->
         <jsqlparser.version>5.3</jsqlparser.version>

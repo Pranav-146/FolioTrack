@@ -21,7 +21,16 @@ The two manual scripts change the data of whatever stack they reach: run them on
 
 ## Results of the latest local run
 
-Run on 2026-12-23 on the `feature/stabilization` branch (Phase U8), on Windows 11 with Docker Desktop. Nothing from this branch has been pushed, so it has not run in CI.
+**CI on `main`** after Phase U8 was merged (commit `815935b`, [run 51311636438](https://github.com/Pranav-146/FolioTrack/actions/runs/51311636438), 2026-12-23): all four jobs passed.
+
+| Job | Result |
+|---|---|
+| Backend tests and coverage (2 min 52 s) | 663 unit and controller tests and 132 integration tests, 0 failures, 0 errors, 0 skipped |
+| Frontend tests, build and audit (35 s) | 206 tests in 17 files passed; `npm audit`: 0 vulnerabilities |
+| SonarCloud analysis (54 s) | quality gate passed (see [Coverage](#coverage)) |
+| Docker images and API smoke test (1 min 22 s) | Newman: 48 requests, 184 assertions, 0 failures |
+
+The local run below was made on 2026-12-23 on the `feature/stabilization` branch (Phase U8), on Windows 11 with Docker Desktop, before the merge.
 
 | What | Result |
 |---|---|
@@ -48,18 +57,20 @@ These come from two different tools and are not comparable with each other.
 | Unit + integration merged (`target/site/jacoco`) | 96.8 % (7137/7373) | 96.1 % (1436/1495) | 85.1 % (572/672) |
 | Unit tests only (`target/site/jacoco-unit`) | 94.1 % (6940/7373) | 92.5 % (1383/1495) | 83.8 % (563/672) |
 
-**SonarCloud, `main` branch, Phase U7** (read from its public API at 2026-12-22 06:40 UTC; analysis of commit `8d75c0f` from 2026-12-22 06:30 UTC). It is fed the merged JaCoCo XML by CI:
+**SonarCloud, `main` branch, Phase U8.** This is the analysis of commit `815935b` at 2026-12-23 10:42 UTC, read from its public API at 11:02 UTC. CI feeds it the merged JaCoCo XML from its own run.
 
 | Metric | Value |
 |---|---|
-| Coverage (SonarCloud's combined line + branch figure) | 93.7 % |
-| Line coverage | 96.9 % |
-| Branch coverage | 86.7 % |
 | Quality gate | Passed |
-| Bugs / vulnerabilities / code smells / duplicated lines | 0 / 0 / 0 / 0.0 % |
+| Coverage (SonarCloud's combined line + branch figure) | 92.7 % |
+| Line coverage | 96.1 % |
+| Branch coverage | 85.1 % |
+| Coverage on new code (gate threshold 80 %) | 91.8 % |
+| Bugs / vulnerabilities / code smells / security hotspots | 0 / 0 / 0 / 0 |
+| Duplicated lines | 0.0 % |
 | Reliability / security / maintainability ratings | A / A / A |
 
-SonarCloud has not analysed `feature/stabilization`: nothing from this branch has been pushed, so its quality gate for the Phase U8 changes is unverified. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
+Phase U7's SonarCloud figures for `main` (`8d75c0f`) were 93.7 % combined, 96.9 % line and 86.7 % branch coverage. The frontend is outside both tools; its tests run in CI but their coverage is not measured.
 
 ## What the backend tests cover
 

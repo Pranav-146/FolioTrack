@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +33,8 @@ public class PortfolioService {
 
     // Scale 2 so an empty portfolio reports "0.00", consistent with every other money value
     private static final BigDecimal ZERO_MONEY = BigDecimal.ZERO.setScale(2);
+    private static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
+    private static final int WEIGHT_SCALE = 2;
 
     static final Duration DEFAULT_HISTORY_WINDOW = Duration.ofDays(30);
     public static final int MAX_HISTORY_LIMIT = 2000;
@@ -63,11 +66,13 @@ public class PortfolioService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new NotFoundException("User not found: " + userId));
 
-        List<HoldingResponse> holdings = holdingRepository.findByUserIdWithInstrument(userId).stream()
-                .map(PortfolioService::toHoldingResponse)
-                .toList();
+        List<Holding> rows = holdingRepository.findByUserIdWithInstrument(userId);
+        BigDecimal totalMarketValue = rows.stream().map(PortfolioService::marketValue).reduce(ZERO_MONEY, BigDecimal::add);
+        BigDecimal totalValue = user.getCashBalance().add(totalMarketValue);
 
-        BigDecimal totalMarketValue = sum(holdings, HoldingResponse::marketValue);
+        List<HoldingResponse> holdings = rows.stream()
+                .map(holding -> toHoldingResponse(holding, totalValue))
+                .toList();
         BigDecimal totalCostBasis = sum(holdings, HoldingResponse::costBasis);
         // The query returns plain 0 when there are no sells yet; setScale makes it "0.00" (exact, never rounds)
         BigDecimal totalRealizedPnl = tradeOrderRepository.sumRealizedPnlByUserId(userId).setScale(2);
@@ -80,8 +85,19 @@ public class PortfolioService {
                 totalMarketValue,
                 totalCostBasis,
                 totalMarketValue.subtract(totalCostBasis),
-                user.getCashBalance().add(totalMarketValue),
-                totalRealizedPnl);
+                totalValue,
+                totalRealizedPnl,
+                weightPercent(user.getCashBalance(), totalValue));
+    }
+
+    // The share of the total in percent, to 2 dp (HALF_EVEN), each on its own. They are NOT adjusted to sum to
+    // exactly 100: that would change some holding's share to something it isn't. A zero total has no shares at all,
+    // so null rather than a made-up 0 or 100. Values are never negative (CHECKs on cash and price), so neither is a share.
+    static BigDecimal weightPercent(BigDecimal value, BigDecimal total) {
+        if (total.signum() == 0) {
+            return null;
+        }
+        return value.multiply(HUNDRED).divide(total, WEIGHT_SCALE, RoundingMode.HALF_EVEN);
     }
 
     // The performance chart: recorded snapshots in [from, to), oldest first. Defaults: the last 30 days up to now.
@@ -107,11 +123,14 @@ public class PortfolioService {
         return new PortfolioHistoryResponse(start, end, truncated, points);
     }
 
-    private static HoldingResponse toHoldingResponse(Holding holding) {
-        BigDecimal quantity = BigDecimal.valueOf(holding.getQuantity());
+    // Price (scale 2) x whole shares (scale 0) is exact at scale 2, so no rounding is involved
+    private static BigDecimal marketValue(Holding holding) {
+        return holding.getInstrument().getCurrentPrice().multiply(BigDecimal.valueOf(holding.getQuantity()));
+    }
+
+    private static HoldingResponse toHoldingResponse(Holding holding, BigDecimal totalValue) {
         BigDecimal currentPrice = holding.getInstrument().getCurrentPrice();
-        // Price (scale 2) x whole shares (scale 0) is exact at scale 2, so no rounding is involved
-        BigDecimal marketValue = currentPrice.multiply(quantity);
+        BigDecimal marketValue = marketValue(holding);
         // The stored exact basis, never avg_cost x quantity (which would re-introduce the rounding avg_cost carries)
         BigDecimal costBasis = holding.getCostBasis();
 
@@ -123,7 +142,8 @@ public class PortfolioService {
                 currentPrice,
                 marketValue,
                 costBasis,
-                marketValue.subtract(costBasis));
+                marketValue.subtract(costBasis),
+                weightPercent(marketValue, totalValue));
     }
 
     private static BigDecimal sum(List<HoldingResponse> holdings, Function<HoldingResponse, BigDecimal> field) {

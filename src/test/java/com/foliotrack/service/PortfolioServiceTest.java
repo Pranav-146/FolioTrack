@@ -127,6 +127,87 @@ class PortfolioServiceTest {
         assertThat(portfolio.totalRealizedPnl()).isEqualTo("-12.34");
     }
 
+    // ---------- allocation weights (share of totalValue, in percent) ----------
+
+    @Test
+    void weightsAreEachValueOverTheTotalRoundedOnTheirOwnAndNotForcedToSumTo100() {
+        Instrument aapl = new Instrument("AAPL", "Apple Inc.", new BigDecimal("227.50"));
+        Instrument tsla = new Instrument("TSLA", "Tesla Inc.", new BigDecimal("248.90"));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(alice));
+        when(holdingRepository.findByUserIdWithInstrument(USER_ID)).thenReturn(List.of(
+                new Holding(alice, aapl, 10, new BigDecimal("2000.00")),
+                new Holding(alice, tsla, 3, new BigDecimal("1000.00"))));
+        when(tradeOrderRepository.sumRealizedPnlByUserId(USER_ID)).thenReturn(BigDecimal.ZERO);
+
+        PortfolioResponse portfolio = portfolioService.getPortfolio(USER_ID);
+
+        // total 4021.70: 1000.00 -> 24.8651..%, 2275.00 -> 56.5681..%, 746.70 -> 18.5667..%
+        assertThat(portfolio.cashWeightPercent()).isEqualTo("24.87");
+        assertThat(portfolio.holdings().get(0).weightPercent()).isEqualTo("56.57");
+        assertThat(portfolio.holdings().get(1).weightPercent()).isEqualTo("18.57");
+        // Each is the nearest 0.01 to its exact share, so together they make 100.01, and that is reported as is:
+        // nudging one to make 100.00 would show a share that is not that holding's
+        assertThat(sumOfWeights(portfolio)).isEqualTo("100.01");
+    }
+
+    @Test
+    void equalThirdsStayAThirdEachAndSumTo99Point99() {
+        Instrument a = new Instrument("AAA", "A", new BigDecimal("1.00"));
+        Instrument b = new Instrument("BBB", "B", new BigDecimal("1.00"));
+        User oneDollar = new User("Bob", "bob@example.com", new BigDecimal("1.00"));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(oneDollar));
+        when(holdingRepository.findByUserIdWithInstrument(USER_ID)).thenReturn(List.of(
+                new Holding(oneDollar, a, 1, new BigDecimal("1.00")),
+                new Holding(oneDollar, b, 1, new BigDecimal("1.00"))));
+        when(tradeOrderRepository.sumRealizedPnlByUserId(USER_ID)).thenReturn(BigDecimal.ZERO);
+
+        PortfolioResponse portfolio = portfolioService.getPortfolio(USER_ID);
+
+        assertThat(portfolio.cashWeightPercent()).isEqualTo("33.33");
+        assertThat(portfolio.holdings()).extracting(HoldingResponse::weightPercent)
+                .containsExactly(new BigDecimal("33.33"), new BigDecimal("33.33"));
+        assertThat(sumOfWeights(portfolio)).isEqualTo("99.99");
+    }
+
+    @Test
+    void cashOnlyIsAllCash() {
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(alice));
+        when(holdingRepository.findByUserIdWithInstrument(USER_ID)).thenReturn(List.of());
+        when(tradeOrderRepository.sumRealizedPnlByUserId(USER_ID)).thenReturn(BigDecimal.ZERO);
+
+        assertThat(portfolioService.getPortfolio(USER_ID).cashWeightPercent()).isEqualTo("100.00");
+    }
+
+    @Test
+    void aZeroTotalHasNoWeightsAtAllRatherThanMadeUpOnes() {
+        // No cash and nothing held (the only way to a zero total: prices are > 0 by a CHECK): nothing to divide
+        User broke = new User("Carol", "carol@example.com", new BigDecimal("0.00"));
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(broke));
+        when(holdingRepository.findByUserIdWithInstrument(USER_ID)).thenReturn(List.of());
+        when(tradeOrderRepository.sumRealizedPnlByUserId(USER_ID)).thenReturn(BigDecimal.ZERO);
+
+        PortfolioResponse portfolio = portfolioService.getPortfolio(USER_ID);
+
+        assertThat(portfolio.totalValue()).isEqualTo("0.00");
+        assertThat(portfolio.cashWeightPercent()).isNull();
+    }
+
+    @Test
+    void weightOfAZeroTotalIsNullAndOtherwiseNeverDividesByZero() {
+        // Defensive, below what the schema allows: a zero total gives null for any value, never an exception
+        assertThat(PortfolioService.weightPercent(new BigDecimal("0.00"), new BigDecimal("0.00"))).isNull();
+        assertThat(PortfolioService.weightPercent(new BigDecimal("0.00"), new BigDecimal("12.34"))).isEqualTo("0.00");
+        assertThat(PortfolioService.weightPercent(new BigDecimal("1.00"), new BigDecimal("3.00"))).isEqualTo("33.33");
+        // HALF_EVEN at the second decimal: 0.125 -> 0.12, 0.135 -> 0.14
+        assertThat(PortfolioService.weightPercent(new BigDecimal("1.25"), new BigDecimal("1000.00"))).isEqualTo("0.12");
+        assertThat(PortfolioService.weightPercent(new BigDecimal("1.35"), new BigDecimal("1000.00"))).isEqualTo("0.14");
+    }
+
+    private static BigDecimal sumOfWeights(PortfolioResponse portfolio) {
+        return portfolio.holdings().stream().map(HoldingResponse::weightPercent)
+                .reduce(portfolio.cashWeightPercent(), BigDecimal::add);
+    }
+
     @Test
     void unknownUserThrowsNotFound() {
         when(userRepository.findById(99L)).thenReturn(Optional.empty());

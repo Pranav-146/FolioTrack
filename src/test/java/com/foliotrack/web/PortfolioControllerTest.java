@@ -45,11 +45,11 @@ class PortfolioControllerTest {
     void getPortfolioReturnsCashHoldingsAndTotals() throws Exception {
         HoldingResponse aapl = new HoldingResponse("AAPL", "Apple Inc.", 10,
                 new BigDecimal("200.00"), new BigDecimal("227.50"),
-                new BigDecimal("2275.00"), new BigDecimal("2000.00"), new BigDecimal("275.00"));
+                new BigDecimal("2275.00"), new BigDecimal("2000.00"), new BigDecimal("275.00"), new BigDecimal("2.27"));
         when(portfolioService.getPortfolio(1L)).thenReturn(new PortfolioResponse(1L, "Alice Johnson",
                 new BigDecimal("98000.00"), List.of(aapl),
                 new BigDecimal("2275.00"), new BigDecimal("2000.00"), new BigDecimal("275.00"),
-                new BigDecimal("100275.00"), new BigDecimal("12.50")));
+                new BigDecimal("100275.00"), new BigDecimal("12.50"), new BigDecimal("97.73")));
 
         mockMvc.perform(get(PORTFOLIO_URL).with(user(1)))
                 .andExpect(status().isOk())
@@ -64,7 +64,9 @@ class PortfolioControllerTest {
                 .andExpect(jsonPath("$.holdings[0].unrealizedPnl").value(275.00))
                 .andExpect(jsonPath("$.totalUnrealizedPnl").value(275.00))
                 .andExpect(jsonPath("$.totalValue").value(100275.00))
-                .andExpect(jsonPath("$.totalRealizedPnl").value(12.50));
+                .andExpect(jsonPath("$.totalRealizedPnl").value(12.50))
+                .andExpect(jsonPath("$.holdings[0].weightPercent").value(2.27))
+                .andExpect(jsonPath("$.cashWeightPercent").value(97.73));
     }
 
     // Valid token, but the account behind it no longer exists
@@ -82,7 +84,8 @@ class PortfolioControllerTest {
     void getPortfolioUsesUserIdFromTokenNotFromQuery() throws Exception {
         when(portfolioService.getPortfolio(7L)).thenReturn(new PortfolioResponse(7L, "Dana Lee",
                 new BigDecimal("100000.00"), List.of(), new BigDecimal("0.00"), new BigDecimal("0.00"),
-                new BigDecimal("0.00"), new BigDecimal("100000.00"), new BigDecimal("0.00")));
+                new BigDecimal("0.00"), new BigDecimal("100000.00"), new BigDecimal("0.00"),
+                new BigDecimal("100.00")));
 
         mockMvc.perform(get(PORTFOLIO_URL).param("userId", "1").with(user(7)))
                 .andExpect(status().isOk())

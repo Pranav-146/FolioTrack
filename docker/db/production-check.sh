@@ -2,20 +2,21 @@
 # FolioTrack production check for the database container: refuses .env.example's placeholder passwords when
 # FOLIOTRACK_PRODUCTION=true. Does nothing otherwise, so a copied .env.example and CI keep working.
 #
-#   Fresh volume:    runs automatically, before 10-foliotrack-roles.sh (the postgres image runs these files in name
-#                    order, once, when it initialises an empty data directory). A placeholder stops initialisation.
-#   Existing volume: these files never run again, and POSTGRES_PASSWORD is then ignored by the image: the superuser
-#                    keeps the password it was created with. Check the LIVE passwords by hand (DEPLOYMENT.md,
-#                    "Switching an existing volume to production mode"):
-#                    docker compose exec -T db sh /docker-entrypoint-initdb.d/05-foliotrack-production-check.sh --live
-#                    --live also tries each placeholder as a real password login, for the superuser and the three
+#   Every start:     docker/db/entrypoint.sh runs it before the postgres image's own entrypoint, so a placeholder
+#                    stops the database from starting at all, on every (re)start. Not an initdb script on purpose:
+#                    MEASURED (U8), a failing initdb script makes the container exit, the restart policy starts it
+#                    again, and the image then sees an initialised data directory and skips every init script.
+#   Existing volume: POSTGRES_PASSWORD is ignored by the image once the data directory exists: the superuser keeps
+#                    the password it was created with, whatever .env says now. So also check the LIVE passwords
+#                    (DEPLOYMENT.md, "Switching an existing volume to production mode"):
+#                    docker compose exec -T db sh /foliotrack/production-check.sh --live
+#                    --live tries each placeholder as a real password login, for the superuser and the three
 #                    FolioTrack roles, over TCP to this container's own network address (password authentication;
 #                    the socket and loopback may be trusted without a password). A login that works is a failure.
 #                    Each refused attempt appears in the PostgreSQL log as "password authentication failed": expected.
 #
 # Never prints a password, only variable and role names. Keep PLACEHOLDERS equal to PlaceholderSecrets.java (a test
 # checks it).
-production_check() (
 set -eu
 
 PLACEHOLDERS="'change-me' 'change-me-migration' 'change-me-app' 'change-me-too' \
@@ -23,7 +24,7 @@ PLACEHOLDERS="'change-me' 'change-me-migration' 'change-me-app' 'change-me-too' 
 
 if [ "${FOLIOTRACK_PRODUCTION:-false}" != "true" ]; then
     echo "FolioTrack production check skipped (FOLIOTRACK_PRODUCTION is not true)"
-    return 0
+    exit 0
 fi
 
 # A placeholder, or anything built on its "change-me" stem, in any case
@@ -64,9 +65,6 @@ if [ -n "$failed" ]; then
     echo "FolioTrack production check FAILED: placeholder password in:$failed" >&2
     echo "Set real values in .env (DEPLOYMENT.md, \"Secrets\"); for a live role, see \"Switching an existing volume" \
          "to production mode\"." >&2
-    return 1
+    exit 1
 fi
 echo "FolioTrack production check passed"
-)
-
-production_check "$@"

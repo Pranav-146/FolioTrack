@@ -93,7 +93,7 @@ class ProductionSettingsGuardTest {
     // The database container checks the same values with a shell script: keep the two lists equal
     @Test
     void theDatabaseCheckScriptKnowsTheSamePlaceholders() throws IOException {
-        String script = Files.readString(Path.of("docker", "initdb", "05-foliotrack-production-check.sh"),
+        String script = Files.readString(Path.of("docker", "db", "production-check.sh"),
                 StandardCharsets.UTF_8);
 
         for (String placeholder : PlaceholderSecrets.KNOWN) {

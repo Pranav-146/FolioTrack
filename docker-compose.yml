@@ -22,8 +22,8 @@ services:
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
       DB_READONLY_USER: ${DB_READONLY_USER:?set DB_READONLY_USER in .env}
       DB_READONLY_PASSWORD: ${DB_READONLY_PASSWORD:?set DB_READONLY_PASSWORD in .env}
-      # true: docker/initdb/05-foliotrack-production-check.sh refuses placeholder passwords (fresh volumes; for an
-      # existing one see DEPLOYMENT.md). Default false, so a copied .env.example works as it is.
+      # true: docker/db/production-check.sh refuses placeholder passwords in these variables on every start. On an
+      # existing volume also run it with --live (DEPLOYMENT.md). Default false, so a copied .env.example works as is.
       FOLIOTRACK_PRODUCTION: ${FOLIOTRACK_PRODUCTION:-false}
     # No `ports:`: the database is not reachable from the host or the outside, only from the app on this network
     volumes:
@@ -31,6 +31,11 @@ services:
       # Runs once, as POSTGRES_USER, when the volume is empty: creates the migration/app/read-only logins.
       # For an existing volume run it by hand (DEPLOYMENT.md, "Upgrading an existing database"); it is idempotent.
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+      - ./docker/db:/foliotrack:ro
+    # The production check first, then the image's own entrypoint (docker/db/entrypoint.sh). Setting entrypoint
+    # clears the image's CMD, so command restates it.
+    entrypoint: ["sh", "/foliotrack/entrypoint.sh"]
+    command: ["postgres"]
     healthcheck:
       # $$ escapes $ so the variable is expanded inside the container, not by Compose
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]

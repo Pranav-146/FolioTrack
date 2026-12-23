@@ -13,7 +13,7 @@ import java.util.List;
 //
 // Checks every secret this process holds. The DB passwords are the ones the app logs in with, so if they pass, the
 // database roles' passwords are not placeholders either. The two this process can't see are checked elsewhere: the
-// superuser's (POSTGRES_PASSWORD, blanked in the app container) by docker/initdb/05-foliotrack-production-check.sh,
+// superuser's (POSTGRES_PASSWORD, blanked in the app container) by docker/db/production-check.sh,
 // and the password an EXISTING admin account already has by AdminBootstrap.
 //
 // The error names the variables, never their values.

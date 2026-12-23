@@ -5,7 +5,7 @@ import java.util.Locale;
 
 // The example secrets from .env.example. They are fine for a local stack and for CI, and must never protect anything
 // real. A test keeps this list equal to .env.example's secrets and to the database container's check script
-// (docker/initdb/05-foliotrack-production-check.sh).
+// (docker/db/production-check.sh).
 public final class PlaceholderSecrets {
 
     public static final List<String> KNOWN = List.of(
